@@ -17,6 +17,7 @@ jobs:
           assembly_version="${version%%[-+]*}"
 
           dotnet build Weave/Weave.csproj --configuration Release --nologo \
+            "-p:RestoreConfigFile=$PWD/NuGet.Config" \
             "-p:Version=$version" \
             "-p:FileVersion=$assembly_version" \
             "-p:AssemblyVersion=$assembly_version"
