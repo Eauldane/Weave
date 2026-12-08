@@ -13,7 +13,7 @@ jobs:
       - name: Build release package
         shell: bash
         run: |
-          version="${FORGEJO_REF#refs/tags/v}"
+          version="${FORGEJO_REF#refs/tags/}"
           assembly_version="${version%%[-+]*}"
 
           dotnet build Weave/Weave.csproj --configuration Release --nologo \
