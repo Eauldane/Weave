@@ -1,0 +1,42 @@
+name: Release Weave
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    runs-on: dalamud
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build release package
+        shell: bash
+        run: |
+          version="${FORGEJO_REF#refs/tags/v}"
+          assembly_version="${version%%[-+]*}"
+
+          dotnet build Weave/Weave.csproj --configuration Release --nologo \
+            "-p:Version=$version" \
+            "-p:FileVersion=$assembly_version" \
+            "-p:AssemblyVersion=$assembly_version"
+
+          mkdir -p dist/release
+          cp Weave/bin/Release/win-x64/Weave/latest.zip dist/release/latest.zip
+      - name: Upload build artifact
+        uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: Weave-${{ forgejo.ref_name }}
+          path: dist/release/latest.zip
+          if-no-files-found: error
+      - name: Publish Forgejo release
+        uses: actions/forgejo-release@v2
+        with:
+          direction: upload
+          url: ${{ forgejo.server_url }}
+          repo: ${{ forgejo.repository }}
+          tag: ${{ forgejo.ref_name }}
+          token: ${{ forgejo.token }}
+          release-dir: dist/release
+          override: false
+          prerelease: ${{ contains(forgejo.ref_name, '-') }}

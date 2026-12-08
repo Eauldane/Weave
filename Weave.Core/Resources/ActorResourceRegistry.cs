@@ -1,0 +1,238 @@
+using System.Collections.Immutable;
+
+namespace Weave.Core;
+
+public readonly record struct ActorResourceIdentity(int Index, ulong ObjectId, nint Address, uint EntityId);
+public sealed class ActorResourceActor(ActorResourceIdentity identity, long generation)
+{
+    private int alive = 1;
+    public ActorResourceIdentity Identity { get; } = identity;
+    public long Generation { get; } = generation;
+    public bool IsAlive => Volatile.Read(ref alive) != 0;
+    internal void Expire() => Volatile.Write(ref alive, 0);
+}
+public readonly record struct ActorResourceSelection(NativeFileSnapshot? Snapshot, ActorResourceActor? Actor);
+public sealed record ActorModelCreation(ActorResourceActor Actor, long Generation, long Revision);
+public sealed class ActorResourceRegistry
+{
+    private readonly object gate = new();
+    private readonly Dictionary<nint, ActorResourceActor> actors = [];
+    private readonly Dictionary<nint, ActorResourceActor> models = [];
+    private readonly Dictionary<nint, ActorModelCreation> creations = [];
+    private readonly Dictionary<long, NativeFileSnapshot?> assignments = [];
+    private readonly Dictionary<long, NativeFileSnapshot> policies = [];
+    private readonly Dictionary<long, NativeFileSnapshot> designSettings = [];
+    private readonly Dictionary<long, (string Owner, NativeFileSnapshot Snapshot)> temporary = [];
+    private readonly record struct OwnerLink(ActorResourceActor Actor, bool Local, bool Temporary);
+    private readonly Dictionary<long, OwnerLink> owners = [];
+    private long generation;
+    private long modelGeneration;
+
+    public ActorResourceActor Observe(ActorResourceIdentity identity) { lock (gate) return ObserveLocked(identity); }
+    private ActorResourceActor ObserveLocked(ActorResourceIdentity identity)
+    {
+        if (actors.TryGetValue(identity.Address, out var actor))
+        {
+            if (actor.Identity == identity) return actor;
+            Remove(actor);
+        }
+        foreach (var old in actors.Values.Where(a => a.Identity.Index == identity.Index).ToArray()) Remove(old);
+        actor = new(identity, ++generation); actors.Add(identity.Address, actor); return actor;
+    }
+
+    public ImmutableArray<ActorResourceActor> Observe(IEnumerable<ActorResourceIdentity> current)
+    {
+        lock (gate)
+        {
+            var result = ImmutableArray.CreateBuilder<ActorResourceActor>(); var present = new HashSet<nint>();
+            foreach (var identity in current)
+            {
+                present.Add(identity.Address);
+                result.Add(ObserveLocked(identity));
+            }
+            foreach (var actor in actors.Values.Where(a => !present.Contains(a.Identity.Address)).ToArray()) Remove(actor);
+            return result.ToImmutable();
+        }
+    }
+    public ActorResourceActor? FindActor(nint address) { lock (gate) return actors.GetValueOrDefault(address); }
+    public ActorResourceActor? FindModel(nint address) { lock (gate) return models.GetValueOrDefault(address); }
+    public bool IsCurrent(ActorResourceActor actor) { lock (gate) return actor.IsAlive && actors.GetValueOrDefault(actor.Identity.Address) == actor; }
+    public bool SetOwner(ActorResourceActor actor, ActorResourceActor? owner, bool local = true, bool temporary = true)
+    {
+        lock (gate)
+        {
+            if (!IsCurrent(actor)) return false;
+            if (owner is null) { owners.Remove(actor.Generation); return true; }
+            if (!IsCurrent(owner)) return false;
+            for (var current = owner; current is not null; current = OwnerLocked(current)) if (current == actor) return false;
+            owners[actor.Generation] = new(owner, local, temporary); return true;
+        }
+    }
+    private ActorResourceActor? OwnerLocked(ActorResourceActor actor)
+        => IsCurrent(actor) && owners.TryGetValue(actor.Generation, out var owner) && IsCurrent(owner.Actor) ? owner.Actor : null;
+    private ActorResourceActor? LocalOwner(ActorResourceActor actor)
+        => owners.TryGetValue(actor.Generation, out var owner) && owner.Local ? OwnerLocked(actor) : null;
+    private ActorResourceActor? TemporaryOwner(ActorResourceActor actor)
+        => owners.TryGetValue(actor.Generation, out var owner) && owner.Temporary ? OwnerLocked(actor) : null;
+    public ImmutableArray<ActorResourceActor> Dependents(ActorResourceActor owner, bool includeLocalOnly = false)
+    {
+        lock (gate) return actors.Values.Where(actor =>
+        {
+            for (var parent = includeLocalOnly ? OwnerLocked(actor) : TemporaryOwner(actor); parent is not null;
+                parent = includeLocalOnly ? OwnerLocked(parent) : TemporaryOwner(parent))
+                if (parent == owner) return true;
+            return false;
+        }).ToImmutableArray();
+    }
+    private NativeFileSnapshot? SelectedLocked(ActorResourceActor actor, NativeFileSnapshot? fallback, bool localBase = false)
+    {
+        if (!IsCurrent(actor)) return null;
+        if (!localBase)
+            for (ActorResourceActor? current = actor; current is not null; current = TemporaryOwner(current))
+                if (temporary.TryGetValue(current.Generation, out var lease)) return lease.Snapshot;
+        for (ActorResourceActor? current = actor; current is not null; current = LocalOwner(current))
+        {
+            if (!localBase && designSettings.TryGetValue(current.Generation, out var design)) return design;
+            if (assignments.TryGetValue(current.Generation, out var snapshot)) return snapshot;
+        }
+        for (ActorResourceActor? current = actor; current is not null; current = LocalOwner(current))
+            if (policies.TryGetValue(current.Generation, out var snapshot)) return snapshot;
+        return fallback;
+    }
+    public bool AssignPolicy(ActorResourceActor actor, NativeFileSnapshot? snapshot)
+    {
+        lock (gate)
+        {
+            if (!IsCurrent(actor)) return false;
+            var before = SelectedLocked(actor, null);
+            if (snapshot is null) policies.Remove(actor.Generation); else policies[actor.Generation] = snapshot;
+            return before != SelectedLocked(actor, null);
+        }
+    }
+    public void BindModel(nint address, ActorResourceActor actor)
+    {
+        lock (gate)
+        {
+            if (address == 0 || !IsCurrent(actor)) return;
+            if (models.GetValueOrDefault(address) != actor) creations.Remove(address);
+            models[address] = actor;
+        }
+    }
+    public void CreatedModel(nint address, ActorResourceActor actor, long revision)
+    {
+        lock (gate)
+        {
+            if (address == 0 || !IsCurrent(actor)) return;
+            models[address] = actor; creations[address] = new(actor, ++modelGeneration, revision);
+        }
+    }
+    public ActorModelCreation? Creation(ActorResourceActor actor, nint model)
+    {
+        lock (gate) return IsCurrent(actor) && creations.TryGetValue(model, out var value) && value.Actor == actor ? value : null;
+    }
+    public void ForgetModel(nint address) { lock (gate) { models.Remove(address); creations.Remove(address); } }
+    public void ForgetActor(nint address) { lock (gate) { if (actors.TryGetValue(address, out var actor)) Remove(actor); } }
+    public void ForgetActor(ActorResourceActor actor) { lock (gate) { if (IsCurrent(actor)) Remove(actor); } }
+    public void Assign(ActorResourceActor actor, NativeFileSnapshot? snapshot)
+    {
+        lock (gate) { if (!IsCurrent(actor)) throw new InvalidOperationException("Actor is no longer available."); assignments[actor.Generation] = snapshot; }
+    }
+    public void Unassign(ActorResourceActor actor)
+    {
+        lock (gate) { if (!IsCurrent(actor)) throw new InvalidOperationException("Actor is no longer available."); assignments.Remove(actor.Generation); }
+    }
+    public ActorResourceSelection Select(ActorResourceActor actor, NativeFileSnapshot? fallback)
+    {
+        lock (gate) return new(SelectedLocked(actor, fallback), actor);
+    }
+    public NativeFileSnapshot? LocalBase(ActorResourceActor actor, NativeFileSnapshot? fallback)
+    {
+        lock (gate) return SelectedLocked(actor, fallback, true);
+    }
+    public void SetDesignSettings(ActorResourceActor actor, NativeFileSnapshot? snapshot)
+    {
+        lock (gate)
+        {
+            if (!IsCurrent(actor)) throw new InvalidOperationException("Actor is no longer available.");
+            if (snapshot is null) designSettings.Remove(actor.Generation); else designSettings[actor.Generation] = snapshot;
+        }
+    }
+    public void AssignTemporary(ActorResourceActor actor, string owner, NativeFileSnapshot snapshot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        lock (gate)
+        {
+            if (!IsCurrent(actor)) throw new InvalidOperationException("Actor is no longer available.");
+            if (temporary.TryGetValue(actor.Generation, out var previous) && previous.Owner != owner) throw new InvalidOperationException("Actor already has a temporary resource owner.");
+            temporary[actor.Generation] = (owner, snapshot);
+        }
+    }
+    public bool RemoveTemporary(ActorResourceActor actor, string owner)
+    {
+        lock (gate)
+        {
+            if (!temporary.TryGetValue(actor.Generation, out var current) || current.Owner != owner) return false;
+            temporary.Remove(actor.Generation); return true;
+        }
+    }
+    public bool HasTemporaryOwner(ActorResourceActor actor, string owner)
+    {
+        lock (gate) return IsCurrent(actor) && temporary.TryGetValue(actor.Generation, out var current) && current.Owner == owner;
+    }
+    public bool HasTemporaryAssignment(ActorResourceActor actor)
+    {
+        lock (gate)
+        {
+            if (!IsCurrent(actor)) return false;
+            for (ActorResourceActor? current = actor; current is not null; current = TemporaryOwner(current)) if (temporary.ContainsKey(current.Generation)) return true;
+            return false;
+        }
+    }
+    public bool UsesDefault(ActorResourceActor actor)
+    {
+        lock (gate)
+        {
+            if (!IsCurrent(actor) || HasTemporaryAssignment(actor)) return false;
+            for (ActorResourceActor? current = actor; current is not null; current = LocalOwner(current))
+                if (assignments.ContainsKey(current.Generation) || policies.ContainsKey(current.Generation)
+                    || designSettings.ContainsKey(current.Generation)) return false;
+            return true;
+        }
+    }
+    public bool TryGetAssignment(ActorResourceActor actor, out NativeFileSnapshot? snapshot)
+    {
+        lock (gate) { snapshot = null; return IsCurrent(actor) && assignments.TryGetValue(actor.Generation, out snapshot); }
+    }
+    public ImmutableArray<ActorResourceActor> ReplaceAssignments(IReadOnlyDictionary<long, NativeFileSnapshot> replacements, NativeFileSnapshot? fallback)
+    {
+        lock (gate)
+        {
+            var before = actors.Values.ToDictionary(actor => actor, actor => SelectedLocked(actor, fallback));
+            foreach (var key in assignments.Keys.ToArray())
+                if (assignments[key] is { } previous && replacements.TryGetValue(previous.Revision, out var next)) assignments[key] = next;
+            return before.Where(pair => pair.Value != SelectedLocked(pair.Key, fallback)).Select(pair => pair.Key).ToImmutableArray();
+        }
+    }
+    public void RemoveAssignments(IReadOnlySet<long> revisions)
+    {
+        lock (gate)
+            foreach (var key in assignments.Keys.ToArray())
+                if (assignments[key] is { } snapshot && revisions.Contains(snapshot.Revision)) assignments.Remove(key);
+    }
+    public void Clear()
+    {
+        lock (gate) { foreach (var actor in actors.Values) actor.Expire(); actors.Clear(); models.Clear(); creations.Clear(); assignments.Clear(); policies.Clear(); designSettings.Clear(); temporary.Clear(); owners.Clear(); }
+    }
+    public void ClearAssignments() { lock (gate) { assignments.Clear(); policies.Clear(); designSettings.Clear(); temporary.Clear(); } }
+    public NativeFileSnapshot[] AssignedSnapshots
+    {
+        get { lock (gate) return assignments.Values.OfType<NativeFileSnapshot>().Concat(policies.Values).Concat(designSettings.Values).Concat(temporary.Values.Select(v => v.Snapshot)).DistinctBy(s => s.Revision).ToArray(); }
+    }
+    private void Remove(ActorResourceActor actor)
+    {
+        actor.Expire(); actors.Remove(actor.Identity.Address); assignments.Remove(actor.Generation); policies.Remove(actor.Generation); designSettings.Remove(actor.Generation); temporary.Remove(actor.Generation);
+        owners.Remove(actor.Generation);
+        foreach (var child in owners.Where(p => p.Value.Actor == actor).Select(p => p.Key).ToArray()) owners.Remove(child);
+        foreach (var address in models.Where(p => p.Value == actor).Select(p => p.Key).ToArray()) { models.Remove(address); creations.Remove(address); }
+    }
+}

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Appearance/Profiles/weapon-models-profile1.json" LogicalName="Weave.Appearance.Core.WeaponModelsProfile1" />
+    <PackageReference Include="LiteDB" Version="5.0.21" />
+    <PackageReference Include="SharpCompress" Version="0.50.12" />
+    <PackageReference Include="Snowcloak.CommonSpec" Version="1.0.1.1" />
+  </ItemGroup>
+</Project>

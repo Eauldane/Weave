@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Weave.Core/Weave.Core.csproj" />
+  <Project Path="Weave/Weave.csproj" />
+</Solution>

@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <LocalCommonSpecPackageSource>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../Snowcloak/Snowcloak.API/Snowcloak.CommonSpec/bin/Release'))</LocalCommonSpecPackageSource>
+    <RestoreConfigFile Condition="'$(RestoreConfigFile)' == '' and Exists('$(LocalCommonSpecPackageSource)')">$(MSBuildThisFileDirectory)NuGet.Local.Config</RestoreConfigFile>
+  </PropertyGroup>
+</Project>

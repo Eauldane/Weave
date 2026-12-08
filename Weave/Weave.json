@@ -1,0 +1,12 @@
+{
+  "Author": "Eauldane",
+  "Name": "Weave",
+  "InternalName": "Weave",
+  "Punchline": "Weave your own look.",
+  "Description": "Mod collections, glamours designs, and appearance automation all in one mod.",
+  "ApplicableVersion": "any",
+  "RepoUrl": "https://github.com/Eauldane/Weave",
+  "DalamudApiLevel": 15,
+  "LoadRequiredState": 0,
+  "Tags": ["modding", "appearance", "glamour", "glamor", "mods"]
+}

@@ -1,0 +1,8 @@
+namespace Weave;
+
+internal static class NativeSharedResourceSignatures
+{
+    public const string ResourceManager = "48 89 05 ?? ?? ?? ?? 48 8B 08";
+    public const string CharacterUtility = "48 8B 05 ?? ?? ?? ?? 83 B9";
+    public const string Release = "E8 ?? ?? ?? ?? 48 C7 03 ?? ?? ?? ?? C6 83";
+}
