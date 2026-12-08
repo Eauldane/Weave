@@ -127,8 +127,8 @@
       },
       "Snowcloak.CommonSpec": {
         "type": "Transitive",
-        "resolved": "1.0.1.1",
-        "contentHash": "uX58toiA4T9UDn72hsI1JMbiJes5NTgYMemDof+uSag9WKEcBMVifxOHsLVeAMC3oEfA5r7ZMU/u1jeUY0rfVw==",
+        "resolved": "1.0.1.2",
+        "contentHash": "VpecJFluKRfY2vO31vQBXsnzfJvscyXlulHh7724yFym1mM5rB+ERTm3jJJpj53oTkNsM4u3tyKhoVIgZT4cdw==",
         "dependencies": {
           "Blake3.Native": "3.0.2",
           "MessagePack": "4.0.0"
@@ -163,7 +163,7 @@
         "dependencies": {
           "LiteDB": "[5.0.21, )",
           "SharpCompress": "[0.50.12, )",
-          "Snowcloak.CommonSpec": "[1.0.1.1, )"
+          "Snowcloak.CommonSpec": "[1.0.1.2, )"
         }
       }
     },
