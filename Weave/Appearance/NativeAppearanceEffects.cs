@@ -14,9 +14,6 @@ public sealed unsafe partial class NativeAppearanceService
     private readonly Dictionary<long, string> retainedEffectFailures = [];
     private readonly ConcurrentDictionary<AppearanceModel, long> parameterEpochs = [];
     private Hook<ActorCall>? incomingParameterBanks;
-    private delegate nint ColorSetCall(nint model, uint slot);
-    private Hook<ColorSetCall>? colorSetUpdate;
-    private readonly ThreadLocal<AppearanceReplaySelection<ReplayPlan>?> enablingAppearance = new();
     private delegate int EquipGearsetCall(RaptureGearsetModule* module, int gearset, byte plate);
     private Hook<EquipGearsetCall>? gearsetUpdate;
     private long gearsetRevision;
@@ -39,49 +36,6 @@ public sealed unsafe partial class NativeAppearanceService
             }
         }
         return result;
-    }
-
-    private nint IncomingColorSets(nint address, uint slot)
-    {
-        var result = colorSetUpdate!.OriginalDisposeSafe(address, slot);
-        if (replayStopping || !framework.IsInFrameworkUpdateThread || ownRebuild.Value != 0 || ownAppearanceUpdate.Value != 0 || address == 0) return result;
-        var changed = (CharacterBase*)address;
-        var model = replay.FindModel(address);
-        if (model is null && IsWeapon(changed) && ((Weapon*)changed)->AttachTarget != null)
-            model = replay.FindModel((nint)((Weapon*)changed)->AttachTarget);
-        if (model is null && enablingAppearance.Value is { } enabling && NativeCurrent(enabling.Actor) && SelectionCurrent(enabling))
-        {
-            var owner = (Character*)enabling.Actor.Identity.Address;
-            var root = (CharacterBase*)owner->DrawObject;
-            if (root != null && (changed == root || changed == (CharacterBase*)owner->DrawData.WeaponData[0].Weapon
-                || changed == (CharacterBase*)owner->DrawData.WeaponData[1].Weapon))
-                model = replay.Track(enabling.Actor, (nint)root);
-        }
-        if (model is null || !NativeCurrent(model.Actor) || replay.Select(model.Actor) is not { } selection
-            || selection.Value.Intent.State.Get<MaterialsBody>(ModuleId.Materials) is not { Rows.Length: > 0 } materials) return result;
-        var character = (Character*)model.Actor.Identity.Address;
-        var draw = (CharacterBase*)character->DrawObject;
-        if ((nint)draw != model.Address || !IsHuman(draw)) return result;
-        var kind = changed == draw ? 1 : changed == (CharacterBase*)character->DrawData.WeaponData[0].Weapon ? 2
-            : changed == (CharacterBase*)character->DrawData.WeaponData[1].Weapon ? 3 : 0;
-        if (kind != 0) RefreshReadyMaterials(selection, model, new(materials.Rows.Where(row => row.DrawObject == kind
-            && row.Slot == slot).ToImmutableArray()));
-        return result;
-    }
-
-    private void RefreshReadyMaterials(AppearanceReplaySelection<ReplayPlan> selection, AppearanceModel model, MaterialsBody? subset = null)
-    {
-        if (!framework.IsInFrameworkUpdateThread || !NativeCurrent(selection.Actor) || !SelectionCurrent(selection)
-            || (subset ?? selection.Value.Intent.State.Get<MaterialsBody>(ModuleId.Materials)) is not { Rows.Length: > 0 } materials) return;
-        var plan = selection.Value;
-        var character = (Character*)selection.Actor.Identity.Address;
-        if (GameTransformed(character) || (nint)character->DrawObject != model.Address
-            || !IsHuman((CharacterBase*)model.Address)) return;
-        using var mutation = plan.Gate?.Enter(plan.GateVersion);
-        if (mutation is null || plan.Lease is { } lease && !lease.CanWrite(plan.LeaseVersion)) return;
-        if (ImplicitTransformation(character, model, plan)) return;
-        try { RefreshMaterials(ActorHandle(selection.Actor), character, model, plan, materials); }
-        catch (Exception exception) { log.Debug(exception, "Material rows will be checked on the framework update."); }
     }
 
     private void RefreshMaterials(NativeActor actor, Character* character, AppearanceModel model, ReplayPlan plan, MaterialsBody materials)

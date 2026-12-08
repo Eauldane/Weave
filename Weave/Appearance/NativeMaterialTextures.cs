@@ -23,14 +23,21 @@ internal static unsafe class NativeMaterialTextures
             using var device = source.Device;
             using var staging = device.CreateTexture2D(description);
             using var context = device.ImmediateContext;
-            context.CopyResource(staging, source);
-            context.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None, out var mapped).CheckError();
+            using var multithread = context.QueryInterface<ID3D11Multithread>();
+            if (!multithread.GetMultithreadProtected()) multithread.SetMultithreadProtected(true);
+            multithread.Enter();
             try
             {
-                var pitch = checked((int)mapped.RowPitch);
-                return MaterialColorTable.ReadPitched(new ReadOnlySpan<byte>((void*)mapped.DataPointer, checked(pitch * MaterialColorTable.Height)), pitch);
+                context.CopyResource(staging, source);
+                context.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None, out var mapped).CheckError();
+                try
+                {
+                    var pitch = checked((int)mapped.RowPitch);
+                    return MaterialColorTable.ReadPitched(new ReadOnlySpan<byte>((void*)mapped.DataPointer, checked(pitch * MaterialColorTable.Height)), pitch);
+                }
+                finally { context.Unmap(staging, 0); }
             }
-            finally { context.Unmap(staging, 0); }
+            finally { multithread.Leave(); }
         }
     }
 

@@ -54,7 +54,7 @@ public sealed partial class NativeResourceService
             prepared = await Task.Run(() =>
             {
                 cancellation.Token.ThrowIfCancellationRequested(); plan.CheckFiles();
-                return PrepareCollection(Guid.NewGuid(), "CommonSync", plan.Collection, cancellation.Token, ownSources: true);
+                return PrepareCollection(Guid.NewGuid(), "CommonSync", plan.Collection, cancellation.Token);
             }, cancellation.Token);
             return await framework.RunOnFrameworkThread(() =>
             {

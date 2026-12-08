@@ -198,10 +198,10 @@ public sealed partial class NativeResourceService : IDisposable
         ReclaimLocalSnapshots(framework);
         NotifyLocalChanged(actor.Actor);
     });
-    private (NativeFileSnapshot Snapshot, string? Directory) PrepareCollection(Guid collection, string name, EffectiveCollection resolved, CancellationToken token, bool ownSources = false)
+    private (NativeFileSnapshot Snapshot, string? Directory) PrepareCollection(Guid collection, string name, EffectiveCollection resolved, CancellationToken token)
     {
         token.ThrowIfCancellationRequested(); var compiled = CollectionAssetCompiler.Compile(resolved, readGameFile, token);
-        var prepared = snapshotStorage.Prepare(resolved, compiled, ownSources, token);
+        var prepared = snapshotStorage.Prepare(resolved, compiled, token);
         NativeFileSnapshot? snapshot = null;
         try
         {

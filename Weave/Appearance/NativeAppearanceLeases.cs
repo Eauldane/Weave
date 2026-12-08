@@ -62,7 +62,11 @@ public sealed partial class NativeAppearanceService
             var source = document.Actors[0]; var state = new AppearanceState(source.Role, source.Modules.ToImmutableDictionary(m => m.Id));
             lease = await framework.RunOnFrameworkThread(() => BeginAppearanceChange(actor, generation, owner, state, currentGeneration, token));
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, lease.Token);
+            var idleStarted = Environment.TickCount64;
             await appearanceLeases.Gate(lease.Actor).Idle.WaitAsync(cancellation.Token);
+            var idleWait = Environment.TickCount64 - idleStarted;
+            if (idleWait >= 1000)
+                log.Warning("CommonSync appearance request {Request} waited {ElapsedMs} ms for actor slot {Slot} to finish its previous mutation.", apply.RequestId, idleWait, actor.Index);
             var receipt = await framework.RunOnFrameworkThread(() => SubmitAppearanceChange(actor, generation, lease, state, currentGeneration, cancellation.Token));
             var result = await receipt.Completion.WaitAsync(TimeSpan.FromSeconds(60), cancellation.Token);
             return await framework.RunOnFrameworkThread(() =>
@@ -103,8 +107,16 @@ public sealed partial class NativeAppearanceService
         var effective = appearanceLeases.Activate(lease, state); var receipt = replayCompletions.Begin(lease.Actor);
         try
         {
+            var rebuild = character->DrawObject == null || actor.Index is >= 440 and < 448 || AppearanceRebuildPlan.RequiresModelRebuild(original, desired);
+            if (!rebuild && (previews.ContainsKey(actor.Index) || materialPreviews.ContainsKey(actor.Index)))
+            {
+                var previous = replay.Select(lease.Actor)?.Value.Intent.State;
+                rebuild = previous is null || !previous.Encode(false).AsSpan().SequenceEqual(effective.State.Encode(false));
+            }
             var selection = Retain(actor, new(effective, sources) { Lease = lease, LeaseVersion = lease.Version, Receipt = receipt, RestoreVisibility = true });
-            SubmitRebuild(actor, original, desired, false, token); QueueRetainedRebuild(actor, selection, desired); return receipt;
+            if (rebuild) SubmitRebuild(actor, original, desired, false, token);
+            QueueRetainedRebuild(actor, selection, desired);
+            return receipt;
         }
         catch (Exception exception) { receipt.Fail(exception); throw; }
     }

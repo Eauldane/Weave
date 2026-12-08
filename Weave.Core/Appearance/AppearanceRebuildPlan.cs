@@ -11,6 +11,15 @@ public sealed record AppearanceRebuildFrame(uint ModelId, byte Representation, I
     EquipmentSnapshot Equipment, byte Visibility, ParametersBody Parameters);
 public static class AppearanceRebuildPlan
 {
+    public static bool RequiresModelRebuild(AppearanceRebuildFrame current, AppearanceRebuildFrame desired)
+        => current.ModelId != desired.ModelId
+            || current.Representation != desired.Representation
+            || !current.Customize.AsSpan().SequenceEqual(desired.Customize.AsSpan())
+            || !current.Equipment.Slots.AsSpan().SequenceEqual(desired.Equipment.Slots.AsSpan())
+            || !current.Equipment.Bonus.AsSpan().SequenceEqual(desired.Equipment.Bonus.AsSpan())
+            || current.Equipment.Crests != desired.Equipment.Crests
+            || ((current.Visibility ^ desired.Visibility) & 30) != 0;
+
     public static AppearanceRebuildFrame Create(AppearanceState desired, AppearanceRebuildFrame current, IItemModelSource items, IModelCharaSource models)
     {
         _ = desired.Encode(false);

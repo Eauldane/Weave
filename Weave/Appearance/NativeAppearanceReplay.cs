@@ -37,6 +37,13 @@ public sealed unsafe partial class NativeAppearanceService
         public ReplayEvent Created { get; } = created;
         public long Started { get; } = Environment.TickCount64;
         public bool BonusQueued;
+        public string? WaitReason;
+
+        public bool WaitFor(string reason)
+        {
+            WaitReason = reason;
+            return false;
+        }
     }
     private readonly AppearanceReplayStore<ReplayPlan> replay = new((_, source) => source with { Receipt = null, LocalIntent = null, ManualPatch = null, OwnRestoration = false }, plan => plan.OwnRestoration || plan.Lease is { Retired: false });
     private readonly AppearanceLeaseBook appearanceLeases = new();
@@ -155,14 +162,8 @@ public sealed unsafe partial class NativeAppearanceService
                 plan?.Receipt?.Fail(exception);
             }
         }
-        var previousEnable = enablingAppearance.Value;
-        enablingAppearance.Value = temporary is not null ? selection : null;
-        try
-        {
-            if (temporary is null) original(address);
-            else ScopedActorRebuild.DuringEnable(target, temporary, () => original(address));
-        }
-        finally { enablingAppearance.Value = previousEnable; }
+        if (temporary is null) original(address);
+        else ScopedActorRebuild.DuringEnable(target, temporary, () => original(address));
         if (lifetime is null || !NativeCurrent(lifetime) || character->DrawObject == null) return;
         var model = replay.Track(lifetime, (nint)character->DrawObject);
         if (observed == model) return;
@@ -170,7 +171,6 @@ public sealed unsafe partial class NativeAppearanceService
         if (desired is not null && baseline is not null && selection is not null && SelectionCurrent(selection))
         {
             PublishReplay(new(selection, model, baseline, desired)); replayStatus[lifetime.Generation] = "Loading";
-            RefreshReadyMaterials(selection, model);
         }
         if (!replayStopping && ownRebuild.Value == 0 && framework.IsInFrameworkUpdateThread)
             try { ModelRecreated?.Invoke(ActorHandle(lifetime)); }
@@ -187,7 +187,6 @@ public sealed unsafe partial class NativeAppearanceService
         PublishReplay(new(selection, stamp, BaseFrame(character, selection.Value.Sources), desired)
         { BonusIds = ReferenceEquals(rebuilt?.Desired, desired) ? rebuilt!.BonusIds : [] });
         replayStatus[actor.Generation] = "Loading";
-        RefreshReadyMaterials(selection, stamp);
     }
     private void UpdateReplay(IFramework update)
     {
@@ -215,16 +214,20 @@ public sealed unsafe partial class NativeAppearanceService
             rebuilds[handle.Index] = new(handle, created.Model.Address, created.Base, created.Desired, ModelGeneration: created.Model.Generation);
             pendingReplay[handle.Index] = new(created);
         }
+        RefreshRetainedEffects();
         foreach (var (index, work) in pendingReplay.ToArray())
         {
             if (PendingScreen(work.Created.Selection.Actor.Generation)) continue;
             try
             {
                 if (!SelectionCurrent(work.Created.Selection) || !replay.IsCurrent(work.Created.Model)) { pendingReplay.Remove(index); continue; }
-                if (Environment.TickCount64 - work.Started >= 60000) throw new TimeoutException("Appearance replay timed out.");
+                if (Environment.TickCount64 - work.Started >= 60000) throw new TimeoutException($"Appearance replay timed out waiting for {work.WaitReason ?? "the model"}.");
                 if (ApplyReplay(work))
                 {
                     pendingReplay.Remove(index); replayStatus[work.Created.Selection.Actor.Generation] = "Replayed";
+                    var elapsed = Environment.TickCount64 - work.Started;
+                    if (elapsed >= 1000)
+                        log.Warning("Appearance replay for actor slot {Slot} took {ElapsedMs} ms. Last wait was for {Reason}.", index, elapsed, work.WaitReason ?? "the framework update");
                     if (SelectionCurrent(work.Created.Selection) && replay.IsCurrent(work.Created.Model)) work.Created.Selection.Value.Receipt?.Succeed(work.Created.Model);
                 }
             }
@@ -235,7 +238,6 @@ public sealed unsafe partial class NativeAppearanceService
                 work.Created.Selection.Value.Receipt?.Fail(exception);
             }
         }
-        RefreshRetainedEffects();
         foreach (var entry in previews.Values.Where(p => replay.Find(p.Actor.Address)?.Generation != p.Actor.Generation).ToArray()) previews.Remove(entry.Actor.Index);
         foreach (var entry in materialPreviews.Values.Where(p => replay.Find(p.Actor.Address)?.Generation != p.Actor.Generation).ToArray()) { entry.Preview.Dispose(); materialPreviews.Remove(entry.Actor.Index); }
         foreach (var entry in rebuilds.Values.Where(p => replay.Find(p.Actor.Address)?.Generation != p.Actor.Generation).ToArray()) { rebuilds.Remove(entry.Actor.Index); pendingRebuildEffects.Remove(entry.Actor.Index); }
@@ -246,18 +248,19 @@ public sealed unsafe partial class NativeAppearanceService
     }
     private bool ApplyReplay(ReplayWork work)
     {
-        if (conditions[ConditionFlag.BetweenAreas] || conditions[ConditionFlag.BetweenAreas51] || conditions[ConditionFlag.OccupiedInCutSceneEvent]) return false;
+        if (conditions[ConditionFlag.BetweenAreas] || conditions[ConditionFlag.BetweenAreas51] || conditions[ConditionFlag.OccupiedInCutSceneEvent]) return work.WaitFor("the scene transition");
         var created = work.Created; var identity = created.Selection.Actor.Identity;
         var selected = created.Selection.Value;
         using var mutation = selected.Gate?.Enter(selected.GateVersion);
-        if (mutation is null || selected.Lease is { } owner && !owner.CanWrite(selected.LeaseVersion)) return false;
+        if (mutation is null || selected.Lease is { } owner && !owner.CanWrite(selected.LeaseVersion)) return work.WaitFor("appearance ownership");
         if (!NativeCurrent(created.Selection.Actor)) throw new InvalidOperationException("Actor is no longer available.");
         var character = (Character*)identity.Address;
-        if ((nint)character->DrawObject != created.Model.Address) return false;
-        if (GameTransformed(character) || !NativeAppearanceMemory.Ready(character)) return false;
+        if ((nint)character->DrawObject != created.Model.Address) return work.WaitFor("model publication");
+        if (GameTransformed(character)) return work.WaitFor("transformation to end");
+        if (!NativeAppearanceMemory.Ready(character)) return work.WaitFor("model readiness");
         var actor = Handle((Dalamud.Game.ClientState.Objects.Types.ICharacter)objects[identity.Index]!);
         var model = Model(character);
-        if (ImplicitTransformation(character, created.Model, selected)) return false;
+        if (ImplicitTransformation(character, created.Model, selected)) return work.WaitFor("native customization to settle");
         if ((IsHuman(model) ? 0 : 1) != created.Desired.Representation) throw new InvalidOperationException("Replayed model type differs.");
         if (!IsHuman(model))
         {
@@ -272,7 +275,7 @@ public sealed unsafe partial class NativeAppearanceService
             return true;
         }
         var human = (Human*)model;
-        if (human->SlotNeedsUpdateBitfield != 0) return false;
+        if (human->SlotNeedsUpdateBitfield != 0) return work.WaitFor("equipment slot updates");
         var state = created.Selection.Value.Intent.State;
         var entry = Existing(actor, human) ?? NewPreview(actor, human);
         previews[actor.Index] = entry;
@@ -287,31 +290,17 @@ public sealed unsafe partial class NativeAppearanceService
             foreach (var change in preserved) changed |= QueueEquipment(character, human, change);
             WriteModels(character, human, Context(character, human), new(null, null, Equipment: plan), entry.Models);
             work.BonusQueued = true;
-            if (changed || plan.Changes.Any(c => c.Before != c.Value)) return false;
+            if (changed || plan.Changes.Any(c => c.Before != c.Value)) return work.WaitFor("bonus equipment");
         }
         var parameters = state.Get<ParametersBody>(ModuleId.Parameters);
         var customize = CustomizeBuffer(human); var decal = DecalBuffer(human);
-        if (parameters?.Parameters.Any(p => p.Apply && p.Id != 10) == true && customize.IsEmpty || parameters?.Parameters.Any(p => p.Apply && p.Id == 10) == true && decal.IsEmpty) return false;
-        var materials = state.Get<MaterialsBody>(ModuleId.Materials);
-        if (materials?.Rows.Length > 0)
-        {
-            var textures = new MaterialAccess(this, actor);
-            foreach (var row in materials.Rows)
-            {
-                if (!MaterialUsesCurrentEquipment(character, human, selected, row)) return false;
-                MaterialTextureBinding binding;
-                try { binding = textures.Resolve(new(row.DrawObject, row.Slot, row.Material)); }
-                catch (InvalidOperationException) { return false; }
-                if (binding.Mode != row.Mode) throw new InvalidOperationException("Material shader mode differs from the retained row.");
-            }
-        }
+        if (parameters?.Parameters.Any(p => p.Apply && p.Id != 10) == true && customize.IsEmpty || parameters?.Parameters.Any(p => p.Apply && p.Id == 10) == true && decal.IsEmpty) return work.WaitFor("shader parameter buffers");
         var visibility = state.Get<VisibilityBody>(ModuleId.Visibility);
         if (selected.RestoreVisibility) visibility = new(created.Desired.Visibility, 21);
         if (visibility is not null) visibility = visibility with { Apply = (byte)(visibility.Apply & 21) };
         if (visibility is { Apply: var mask } && (mask & 4) != 0 && incomingVisor is null) throw new InvalidOperationException("Visor binding is unavailable.");
         var values = entry.State.Apply(new(parameters, visibility), customize, decal, Visibility(character, model));
         Write(character, human, values, customize, decal);
-        if (materials?.Rows.Length > 0) ApplyMaterials(actor, materials);
         return true;
     }
     private PreviewEntry NewPreview(NativeActor actor, Human* human, AppearancePreview? undo = null)

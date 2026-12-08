@@ -27,13 +27,10 @@ public sealed unsafe partial class NativeAppearanceService
             incomingCustomize = interop.HookFromSignature<NativeIncomingCustomize>(NativeAppearanceSignatures.CustomizeUpdate, IncomingCustomize);
             incomingWeapon = interop.HookFromSignature<NativeIncomingWeapon>(NativeAppearanceSignatures.WeaponUpdate, IncomingWeapon);
             incomingParameterBanks = interop.HookFromSignature<ActorCall>(NativeAppearanceSignatures.ParameterBanks, IncomingParameterBanks);
-            if (scanner.TryScanText(NativeAppearanceSignatures.ColorSetUpdate, out var colorSets))
-                colorSetUpdate = interop.HookFromAddress<ColorSetCall>(colorSets, IncomingColorSets);
-            else log.Warning("Color-set callback unavailable. Appearance materials will use framework replay.");
             if (RaptureGearsetModule.MemberFunctionPointers.EquipGearsetInternal != null)
                 gearsetUpdate = interop.HookFromAddress<EquipGearsetCall>((nint)RaptureGearsetModule.MemberFunctionPointers.EquipGearsetInternal, IncomingGearset);
             InstallVisibilityHooks(); InstallCrestHooks(); incomingArmor.Enable(); incomingBonus.Enable(); incomingCustomize.Enable(); incomingWeapon.Enable();
-            incomingParameterBanks.Enable(); colorSetUpdate?.Enable(); gearsetUpdate?.Enable();
+            incomingParameterBanks.Enable(); gearsetUpdate?.Enable();
         }
         catch { StopIncomingHooks(); throw; }
     }
@@ -41,7 +38,7 @@ public sealed unsafe partial class NativeAppearanceService
     {
         StopCrestHooks(); StopVisibilityHooks();
         incomingParameterBanks?.Dispose(); incomingParameterBanks = null; parameterEpochs.Clear();
-        colorSetUpdate?.Dispose(); colorSetUpdate = null; implicitTransforms.Clear();
+        implicitTransforms.Clear();
         gearsetUpdate?.Dispose(); gearsetUpdate = null;
         incomingWeapon?.Dispose(); incomingCustomize?.Dispose(); incomingBonus?.Dispose(); incomingArmor?.Dispose(); incomingWeapon = null; incomingCustomize = null; incomingBonus = null; incomingArmor = null;
         gameAppearanceChanges.Clear(); changedRetainedModels.Clear();

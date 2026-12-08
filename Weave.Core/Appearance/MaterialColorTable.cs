@@ -20,12 +20,15 @@ public static class MaterialColorTable
         foreach (var row in materials.Rows.Where(r => (r.Flags & 1) != 0))
         {
             if (row.Material >= 10) throw new NotSupportedException("Material index is unavailable.");
-            if ((row.Flags & 2) == 0)
+            if ((row.Flags & 2) != 0) continue;
+
+            var valueIndex = 0;
+            for (var field = 0; field < Fields.Length; field++)
             {
-                if (Enumerable.Range(0, 19).Any(field => (row.ValueMask & (1u << field)) != 0 && !Supported(field, row.Mode)) || row.Mode == 0 && row.SphereMapIndex.HasValue)
-                    throw new NotSupportedException("Material field is unavailable for the shader mode.");
-                _ = Apply(new ushort[TableHalves], [], [row], row.Mode);
+                if ((row.ValueMask & (1u << field)) != 0)
+                    _ = EncodeField(field, row.Values[valueIndex++]);
             }
+            if (row.SphereMapIndex is { } sphere) _ = Encode(sphere);
         }
     }
 
@@ -52,8 +55,7 @@ public static class MaterialColorTable
                 var value = row.Values[valueIndex++];
                 if (!float.IsFinite(value)) throw new InvalidDataException("Material value is not finite.");
                 if (!Supported(i, mode)) continue;
-                var native = i < 9 ? MathF.CopySign(value * value, value) : value;
-                next[offset + Fields[i]] = Encode(native);
+                next[offset + Fields[i]] = EncodeField(i, value);
             }
             if (mode == 1 && row.SphereMapIndex is { } sphere) next[offset + 27] = Encode(sphere);
         }
@@ -108,6 +110,8 @@ public static class MaterialColorTable
     }
 
     private static bool Supported(int field, byte mode) => field < 9 || (mode == 0 ? field is 9 or 10 : field >= 11);
+    private static ushort EncodeField(int field, float value) => Encode(field < 9 ? MathF.CopySign(value * value, value) : value);
+
     private static ushort Encode(float value)
     {
         var native = (Half)value;

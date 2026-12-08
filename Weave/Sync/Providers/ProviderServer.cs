@@ -38,7 +38,7 @@ public class ProviderServer<TActor>(ProviderRegistration registration, IProvider
         internal readonly CancellationTokenSource Cancellation = new();
         internal ulong RequestId;
         internal long Operation;
-        internal bool Busy, Releasing, Retired;
+        internal bool Busy, Releasing, Retired, NotifyRelease;
     }
     private readonly Dictionary<(Guid Scope, string Name), Lease> leases = [];
     private readonly HashSet<(Guid Scope, string Name)> retiredNames = [];
@@ -119,7 +119,11 @@ public class ProviderServer<TActor>(ProviderRegistration registration, IProvider
             retiredNames.Add((scope.Namespace, name));
             if (!leases.TryGetValue((scope.Namespace, name), out var lease)) return Encode(Result(0, ApplyOutcome.Released));
             if (lease.Retired) return Encode(Result(lease.RequestId, ApplyOutcome.Released));
-            if (lease.Releasing && lease.Busy) return Encode(Result(lease.RequestId, ApplyOutcome.Submitted));
+            if (lease.Releasing && lease.Busy)
+            {
+                lease.NotifyRelease = true;
+                return Encode(Result(lease.RequestId, ApplyOutcome.Submitted));
+            }
             return StartRelease(lease, true);
         }
         catch (Exception exception) { return Encode(Result(0, Outcome(exception), Problem(exception))); }
@@ -155,7 +159,9 @@ public class ProviderServer<TActor>(ProviderRegistration registration, IProvider
     {
         if (lease.Retired) return Encode(Result(lease.RequestId, ApplyOutcome.Released));
         if (lease.Releasing && lease.Busy) return Encode(Result(lease.RequestId, ApplyOutcome.Submitted));
-        lease.Releasing = true; lease.Cancellation.Cancel(); retiredNames.Add((lease.Scope.Namespace, lease.Name));
+        lease.Releasing = true;
+        lease.NotifyRelease = notify;
+        lease.Cancellation.Cancel(); retiredNames.Add((lease.Scope.Namespace, lease.Name));
         return Start(lease, () => backend.Release(lease.Scope.Owner(lease.Name)), notify);
     }
     private byte[] Start(Lease lease, Func<Task<ApplyResult>> call, bool notify = true)
@@ -186,10 +192,15 @@ public class ProviderServer<TActor>(ProviderRegistration registration, IProvider
             {
                 if (lease.Operation != sequence) return;
                 var finished = Finish(lease, result);
-                if (!notify || !registration.IsCurrent(lease.Scope) || disposed) return;
+                if (!registration.IsCurrent(lease.Scope) || disposed) return;
                 if (!lease.Releasing && (registration.ActorGeneration(lease.Scope, lease.Index) != lease.Generation || !backend.IsCurrent(lease.Actor)))
-                { StartRelease(lease, false); return; }
-                ApplicationCompleted?.Invoke(lease.Name, lease.RequestId, Encode(finished));
+                {
+                    StartRelease(lease, false);
+                    if (notify) ApplicationCompleted?.Invoke(lease.Name, lease.RequestId, Encode(Result(lease.RequestId, ApplyOutcome.Cancelled)));
+                    return;
+                }
+                if (notify || lease.Releasing && lease.NotifyRelease)
+                    ApplicationCompleted?.Invoke(lease.Name, lease.RequestId, Encode(finished));
             });
         }
         catch (Exception exception) { Diagnostic?.Invoke(exception); }
