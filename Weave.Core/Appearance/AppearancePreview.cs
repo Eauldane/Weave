@@ -52,7 +52,7 @@ public sealed record AppearancePreviewPlan(ParametersBody? Parameters, Visibilit
                     break;
                 case EquipmentBody e when e.NonhumanEquipment is not null || e.Slots.Any(s => (s.Flags & 11) != 0) || e.Bonus.Any(b => b.Apply):
                     if (context is null || items is null) throw new NotSupportedException("Equipment preview is unavailable.");
-                    equipment = EquipmentPlan.Create(e, context.Equipment, items); break;
+                    equipment = EquipmentPlan.Create(e, context.Equipment, items, context.Customize.AsSpan()); break;
                 case VisibilityBody v when (v.Apply & ~21) != 0:
                     throw new NotSupportedException("Hat and weapon visibility preview is unavailable.");
                 case MaterialsBody m:

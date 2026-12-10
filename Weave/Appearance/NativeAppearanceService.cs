@@ -272,6 +272,7 @@ public sealed unsafe partial class NativeAppearanceService(IObjectTable objects,
             foreach (var lease in appearanceLeases.Leases) appearanceLeases.BeginRelease(lease.Owner);
             replayCompletions.Cancel();
             var idle = appearanceLeases.SuspendAll();
+            foreach (var lease in appearanceBodyResources.Keys.ToArray()) ReleaseAppearanceBodyResources(lease);
             var actors = framework.IsFrameworkUnloading ? [] : previews.Values.Select(e => e.Actor).Concat(rebuilds.Values.Select(e => e.Actor))
                 .Concat(materialPreviews.Values.Select(e => e.Actor)).Concat(replay.Selections().Select(s => ActorHandle(s.Actor)))
                 .Select(a => replay.Find(a.Address) is { } lifetime && lifetime.Generation == a.Generation ? lifetime : null)

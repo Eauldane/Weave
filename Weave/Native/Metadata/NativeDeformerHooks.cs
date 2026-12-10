@@ -43,8 +43,15 @@ internal sealed unsafe class NativeDeformerHooks : IDisposable
     {
         var current = (CharacterUtility*)*utility;
         if (current == null || router.Resolve(Path, Pbd) is null) return null;
-        return NativeResourceSwap.Enter((nint*)&current->HumanBoneDeformerResourceHandle,
-            () => NativeResourceCall.Load(load, *manager, 4, Pbd, Path), handle => release(handle, 0, 0));
+        return NativeResourceSwap.Enter((nint*)&current->HumanBoneDeformerResourceHandle, LoadDeformer, handle => release(handle, 0, 0));
+    }
+
+    private nint LoadDeformer()
+    {
+        var handle = NativeResourceCall.Load(load, *manager, (uint)ResourceCategory.Chara, Pbd, Path);
+        if (handle == 0 || ((ResourceHandle*)handle)->LoadState == LoadSucceeded) return handle;
+        release(handle, 0, 0);
+        return 0;
     }
     internal IDisposable? PinSkeletonResources(ActorResourceActor actor, NativeFileSnapshot snapshot)
     {
@@ -67,7 +74,7 @@ internal sealed unsafe class NativeDeformerHooks : IDisposable
                 var handle = NativeResourceCall.Load(load, *manager, (uint)ResourceCategory.Chara, type, route.RequestPath);
                 if (handle != 0) pinned.Handles.Add(handle);
                 if (handle == 0 || ((ResourceHandle*)handle)->LoadState != LoadSucceeded)
-                    throw new InvalidDataException($"Could not load {path} before redraw.");
+                    throw new InvalidDataException($"Could not load {path} before rebuilding the actor.");
             }
             return pinned;
         }

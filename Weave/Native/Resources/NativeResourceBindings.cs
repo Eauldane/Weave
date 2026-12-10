@@ -10,6 +10,16 @@ namespace Weave;
 public sealed partial class NativeResourceService
 {
     private readonly Dictionary<string, Task<ApplyResult>> resourceReleases = new(StringComparer.Ordinal);
+
+    internal IDisposable? PinSyncedBodyResources(NativeActor actor)
+    {
+        CheckFramework();
+        if (MatchDesignActor(actor) is not { } target || !actors.Registry.HasTemporaryAssignment(target.Actor)
+            || actors.Registry.Select(target.Actor, router.Active).Snapshot is not { } snapshot) return null;
+        Initialize(snapshot);
+        return deformerHooks!.PinSkeletonResources(target.Actor, snapshot);
+    }
+
     internal unsafe bool IsGearModded(NativeActor actor, byte slot)
     {
         if (MatchDesignActor(actor) is not { } target ||

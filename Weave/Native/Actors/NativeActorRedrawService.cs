@@ -11,6 +11,7 @@ namespace Weave;
 internal sealed class NativeActorRedrawService
 {
     private readonly IFramework framework;
+    private readonly IPluginLog log;
     private readonly IObjectTable objects;
     private readonly NativeActorRouting actors;
     private readonly Backend backend;
@@ -21,9 +22,9 @@ internal sealed class NativeActorRedrawService
     private bool stopping;
 
     internal NativeActorRedrawService(IFramework framework, IObjectTable objects, NativeActorRouting actors, ICondition conditions, IClientState client, ITargetManager targets,
-        Func<ActorResourceActor, Action, CancellationToken, Func<bool>?, Task> screenRefresh)
+        Func<ActorResourceActor, Action, CancellationToken, Func<bool>?, Task> screenRefresh, IPluginLog log)
     {
-        this.framework = framework; this.objects = objects; this.actors = actors; backend = new(actors, objects, conditions, client, targets, screenRefresh);
+        this.framework = framework; this.objects = objects; this.actors = actors; this.log = log; backend = new(actors, objects, conditions, client, targets, screenRefresh);
         queue = new(backend, TimeSpan.FromSeconds(60)); framework.Update += Update;
     }
     internal ActorRedrawPhase? Phase(ActorResourceActor actor) => latest.GetValueOrDefault(actor.Generation)?.Phase;
@@ -71,7 +72,13 @@ internal sealed class NativeActorRedrawService
             framework.Update -= Update; var callback = stopped; stopped = null; latest.Clear();
             callback?.Invoke(queue.Stopped!.GetAwaiter().GetResult()); return;
         }
-        queue.Tick(clock.Elapsed);
+        var started = Stopwatch.GetTimestamp();
+        try { queue.Tick(clock.Elapsed); }
+        finally
+        {
+            var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            if (elapsed >= 50) log.Warning("Slow native redraw tick: {ElapsedMs:F2} ms synchronous execution", elapsed);
+        }
         try { backend.RestoreTarget(); }
         finally
         {

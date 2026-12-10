@@ -41,6 +41,7 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
         var items = new GameItemModels(dataManager);
         appearance = new(objects, framework, log, items, client, conditions, interop, scanner);
         appearance.ScreenRebuild = resources.RebuildScreenActor;
+        appearance.PinSyncedBodyResources = resources.PinSyncedBodyResources;
         appearance.CopyRelations = resources.AppearanceCopies;
         resources.CharacterCopied += (copy, source) => appearance.AssociateCopy(new(copy.Index, copy.ObjectId, copy.Address, copy.EntityId), new(source.Index, source.ObjectId, source.Address, source.EntityId));
         var customization = new GameCustomizationData(dataManager.Excel, path => dataManager.GetFile(path)?.Data, dataManager.FileExists);

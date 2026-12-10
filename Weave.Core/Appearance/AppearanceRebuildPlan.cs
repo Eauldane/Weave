@@ -60,6 +60,16 @@ public static class AppearanceRebuildPlan
                 }
             }
         }
+        if (representation == 0)
+        {
+            var slots = equipment.Slots;
+            for (var slot = AppearanceModelEncoding.WeaponCount; slot < slots.Length; slot++)
+            {
+                var resolved = StarterGear.Resolve((uint)slot, slots[slot], customize);
+                if (resolved != slots[slot]) slots = slots.SetItem(slot, resolved);
+            }
+            equipment = equipment with { Slots = slots };
+        }
         var visibility = desired.Get<VisibilityBody>(ModuleId.Visibility);
         var values = visibility is null ? current.Visibility : (byte)((current.Visibility & ~visibility.Apply) | (visibility.Values & visibility.Apply));
         var parameters = desired.Get<ParametersBody>(ModuleId.Parameters) ?? new([]);

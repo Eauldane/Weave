@@ -22,6 +22,7 @@ public sealed unsafe partial class NativeAppearanceService
         public long GateVersion { get; init; }
         public AppearanceReplayReceipt? Receipt { get; init; }
         public bool RestoreVisibility { get; init; }
+        public bool InspectRebuiltBody { get; init; }
         public AppearanceIncomingPlan? Incoming { get; init; }
         public AppearanceState? ManualPatch { get; init; }
         public bool ManualModel { get; init; }
@@ -301,6 +302,8 @@ public sealed unsafe partial class NativeAppearanceService
         if (visibility is { Apply: var mask } && (mask & 4) != 0 && incomingVisor is null) throw new InvalidOperationException("Visor binding is unavailable.");
         var values = entry.State.Apply(new(parameters, visibility), customize, decal, Visibility(character, model));
         Write(character, human, values, customize, decal);
+        if (selected.InspectRebuiltBody && selected.Receipt?.Completion.IsCompleted == false)
+            InspectRebuiltBody(actor, human, created.Desired);
         return true;
     }
     private PreviewEntry NewPreview(NativeActor actor, Human* human, AppearancePreview? undo = null)

@@ -39,7 +39,7 @@ public sealed record EquipmentPlan(ImmutableArray<EquipmentChange> Changes, Immu
             .Where(change => !owned.Contains(change.Slot) && (expectedIds.IsDefault || expectedIds[change.Slot] == currentIds[change.Slot]))
             .Select(change => change with { Value = change.Merge(change.Before) }).ToImmutableArray();
     }
-    public static EquipmentPlan Create(EquipmentBody body, EquipmentSnapshot current, IItemModelSource source)
+    public static EquipmentPlan Create(EquipmentBody body, EquipmentSnapshot current, IItemModelSource source, ReadOnlySpan<byte> customize = default)
     {
         if (body.NonhumanEquipment is not null) throw new NotSupportedException("Nonhuman equipment requires an actor rebuild.");
         if (current.Slots.Length != AppearanceModelEncoding.SlotCount || current.Bonus.Length < 1) throw new InvalidDataException("Equipment snapshot is incomplete.");
@@ -52,7 +52,7 @@ public sealed record EquipmentPlan(ImmutableArray<EquipmentChange> Changes, Immu
                 var item = Resolve(slot.Slot, slot.ItemId, source);
                 mask = slot.Slot < 2 ? WeaponItemMask : ArmorItemMask;
                 var data = ItemBits(item, slot.Slot < AppearanceModelEncoding.WeaponCount);
-                value = (value & ~mask) | data;
+                value = StarterGear.Resolve(slot.Slot, (value & ~mask) | data, customize);
             }
             if (slot.ApplyStains)
             {

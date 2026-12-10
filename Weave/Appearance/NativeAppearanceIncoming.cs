@@ -93,11 +93,6 @@ internal static unsafe class NativeAppearanceIncoming
         if (desired == weapon.Value) return false;
         original(drawData, slot, new WeaponModelId { Value = desired }, 1, second, 1, fourth, alternate); return true;
     }
-    internal static ulong Equipment(AppearanceIncomingPlan plan, nint model, uint slot, ulong* data, bool bonus, NativeIncomingEquipment original, bool hatHidden = false, ulong gameHead = 0)
-    {
-        if (data == null || !plan.HasEquipment(slot, bonus)) return original(model, slot, data);
-        var value = plan.Equipment(slot, bonus, *data, hatHidden, gameHead); return original(model, slot, &value);
-    }
     internal static byte Customize(AppearanceIncomingPlan plan, nint model, byte* data, byte skipEquipment, NativeIncomingCustomize original)
     {
         if (data == null || !plan.HasCustomization) return original(model, data, skipEquipment);

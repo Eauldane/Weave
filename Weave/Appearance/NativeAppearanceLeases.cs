@@ -83,9 +83,25 @@ public sealed partial class NativeAppearanceService
         catch (Exception exception) { return AppearanceFailure(apply.RequestId, exception); }
         finally
         {
-            if (lease is not null) await framework.RunOnFrameworkThread(() => appearanceLeases.EndChange(lease));
+            if (lease is not null) await framework.RunOnFrameworkThread(() => EndAppearanceChange(lease));
         }
     }
+    private readonly Dictionary<AppearanceLease, IDisposable> appearanceBodyResources = [];
+    internal Func<NativeActor, IDisposable?>? PinSyncedBodyResources { private get; set; }
+
+    private void EndAppearanceChange(AppearanceLease lease)
+    {
+        ReleaseAppearanceBodyResources(lease);
+        appearanceLeases.EndChange(lease);
+    }
+
+    private void ReleaseAppearanceBodyResources(AppearanceLease lease)
+    {
+        if (!appearanceBodyResources.Remove(lease, out var pinned)) return;
+        try { pinned.Dispose(); }
+        catch (Exception exception) { log.Error(exception, "Could not release Weave body resources."); }
+    }
+
     private unsafe AppearanceLease BeginAppearanceChange(NativeActor actor, ulong generation, string owner, AppearanceState state, Func<ulong> currentGeneration, CancellationToken token)
     {
         CheckAppearanceTarget(actor, generation, currentGeneration, token); CheckRebuildActor(actor);
@@ -104,6 +120,10 @@ public sealed partial class NativeAppearanceService
         var sources = items.Freeze(proposal.Effective.State); var baseline = LeaseBaseline(actor, sources);
         var desired = proposal.Effective.Plan(baseline, sources, sources);
         var character = Character(actor); var original = character->DrawObject == null ? baseline : CaptureFrame(actor, character, Model(character));
+        var rebuildBody = desired.Representation == 0 && (character->DrawObject == null || original.Representation != 0
+            || !HumanCustomizationLayout.SameBody(original.Customize.AsSpan(), desired.Customize.AsSpan()));
+        if (rebuildBody && PinSyncedBodyResources?.Invoke(actor) is { } pinned)
+            appearanceBodyResources.Add(lease, pinned);
         var effective = appearanceLeases.Activate(lease, state); var receipt = replayCompletions.Begin(lease.Actor);
         try
         {
@@ -113,7 +133,8 @@ public sealed partial class NativeAppearanceService
                 var previous = replay.Select(lease.Actor)?.Value.Intent.State;
                 rebuild = previous is null || !previous.Encode(false).AsSpan().SequenceEqual(effective.State.Encode(false));
             }
-            var selection = Retain(actor, new(effective, sources) { Lease = lease, LeaseVersion = lease.Version, Receipt = receipt, RestoreVisibility = true });
+            var selection = Retain(actor, new(effective, sources) { Lease = lease, LeaseVersion = lease.Version, Receipt = receipt,
+                RestoreVisibility = true, InspectRebuiltBody = rebuildBody });
             if (rebuild) SubmitRebuild(actor, original, desired, false, token);
             QueueRetainedRebuild(actor, selection, desired);
             return receipt;

@@ -80,7 +80,7 @@ public sealed partial class NativeResourceService : IDisposable
             catch (Exception exception) { log.Warning(exception, "Could not restore resource cache {Path}.", file.Path); }
         }
         leases = new(actors.Registry);
-        redraw = new(framework, objects, actors, conditions, client, targets, RefreshScreen);
+        redraw = new(framework, objects, actors, conditions, client, targets, RefreshScreen, log);
         framework.Update += ReclaimLocalSnapshots;
         actors.Observed = ObserveAssignment;
         actors.OwnershipChanged = actor => assignmentChanges[actor] = 0;

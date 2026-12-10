@@ -57,19 +57,37 @@ public sealed unsafe partial class NativeAppearanceService
         var selection = replay.Select(model.Actor); var plan = selection?.Value;
         using var mutation = plan?.Gate?.Enter(plan.GateVersion);
         var apply = mutation is not null && (plan!.Lease is null || plan.Lease.CanWrite(plan.LeaseVersion))
-            && SelectionCurrent(selection!) && !implicitTransforms.ContainsKey(model);
+            && SelectionCurrent(selection!) && !implicitTransforms.ContainsKey(model) && data != null;
         var character = (Character*)model.Actor.Identity.Address;
-        if (apply && data != null && !bonus && slot < AppearanceModelEncoding.ArmorCount)
+        var value = data != null ? *data : 0;
+        var changed = false;
+        if (apply)
         {
-            var live = character->DrawData.EquipmentModelIds[(int)slot].Value;
-            var expected = plan!.Incoming!.Equipment(slot, false, live, character->DrawData.IsHatHidden, character->DrawData.EquipmentModelIds[0].Value);
-            apply = NativeAppearanceIncoming.IsGameArmor(slot, *data, live, expected, character->DrawData.WeaponData[1].ModelId.Value);
+            var incoming = plan!.Incoming!;
+            var customize = !bonus && IsHuman((CharacterBase*)address)
+                ? new ReadOnlySpan<byte>(&((Human*)address)->Customize, HumanCustomizationLayout.NativeByteCount)
+                : default;
+            var hatHidden = character->DrawData.IsHatHidden;
+            var gameHead = character->DrawData.EquipmentModelIds[0].Value;
+            if (!bonus && slot < AppearanceModelEncoding.ArmorCount)
+            {
+                var live = character->DrawData.EquipmentModelIds[(int)slot].Value;
+                var expected = incoming.Equipment(slot, false, live, hatHidden, gameHead, customize);
+                apply = NativeAppearanceIncoming.IsGameArmor(slot, value, live, expected, character->DrawData.WeaponData[1].ModelId.Value);
+            }
+            if (apply)
+            {
+                var resolved = incoming.Equipment(slot, bonus, value, hatHidden, gameHead, customize);
+                changed = resolved != value;
+                value = resolved;
+            }
         }
-        var result = apply ? NativeAppearanceIncoming.Equipment(plan!.Incoming!, address, slot, data, bonus, original, character->DrawData.IsHatHidden, character->DrawData.EquipmentModelIds[0].Value) : original(address, slot, data);
+        var selectedEquipment = apply && plan!.Incoming!.HasEquipment(slot, bonus);
+        var result = changed || selectedEquipment ? original(address, slot, &value) : original(address, slot, data);
         if ((byte)result != 0)
         {
             gameAppearanceChanges[model.Actor.Generation] = model;
-            if (apply && plan!.Incoming!.HasEquipment(slot, bonus)) changedRetainedModels[model.Actor.Generation] = model;
+            if (changed || selectedEquipment) changedRetainedModels[model.Actor.Generation] = model;
         }
         return result;
     }

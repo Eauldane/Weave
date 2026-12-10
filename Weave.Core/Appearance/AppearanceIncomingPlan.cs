@@ -31,7 +31,7 @@ public sealed class AppearanceIncomingPlan
         => visibility is { } selected ? (byte)((incoming & ~(selected.Apply & mask)) | (selected.Values & selected.Apply & mask)) : incoming;
     private bool HasHatVisibility => visibility is { Apply: var apply } && (apply & 2) != 0;
     public bool HasEquipment(uint slot, bool isBonus) => slot <= byte.MaxValue && ((isBonus ? bonus : armor).ContainsKey((byte)slot) || !isBonus && slot == 0 && HasHatVisibility);
-    public ulong Equipment(uint slot, bool isBonus, ulong incoming, bool hatHidden = false, ulong gameHead = 0)
+    public ulong Equipment(uint slot, bool isBonus, ulong incoming, bool hatHidden = false, ulong gameHead = 0, ReadOnlySpan<byte> customize = default)
     {
         if (!isBonus && slot == 0 && HasEquipment(slot, false))
         {
@@ -39,7 +39,8 @@ public sealed class AppearanceIncomingPlan
             if (!visible) return 0;
             if (hatHidden && incoming == 0) incoming = gameHead;
         }
-        return slot <= byte.MaxValue && (isBonus ? bonus : armor).TryGetValue((byte)slot, out var change) ? (incoming & ~change.Mask) | (change.Value & change.Mask) : incoming;
+        var value = slot <= byte.MaxValue && (isBonus ? bonus : armor).TryGetValue((byte)slot, out var change) ? change.Merge(incoming) : incoming;
+        return isBonus || slot >= AppearanceModelEncoding.ArmorCount ? value : StarterGear.Resolve(slot + AppearanceModelEncoding.WeaponCount, value, customize);
     }
     public void Customize(Span<byte> incoming)
     {
