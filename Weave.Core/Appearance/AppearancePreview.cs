@@ -46,7 +46,7 @@ public sealed record AppearancePreviewPlan(ParametersBody? Parameters, Visibilit
                     if (c.ModelId != modelId || c.Representation != 0) throw new NotSupportedException("This customization requires an actor rebuild.");
                     if (c.ApplyMask == 0) break;
                     if (context is null) throw new NotSupportedException("Customization preview is unavailable.");
-                    var merged = HumanCustomization.Merge(context.Customize.AsSpan(), c.Values.AsSpan(), c.ApplyMask);
+                    var merged = HumanCustomizationLayout.Merge(context.Customize.AsSpan(), c.Values.AsSpan(), c.ApplyMask);
                     if (StructuralChange(context.Customize.AsSpan(), merged)) throw new NotSupportedException("Race, clan, gender, body and face changes require an actor rebuild.");
                     if (!merged.AsSpan().SequenceEqual(context.Customize.AsSpan())) customization = merged.ToImmutableArray();
                     break;

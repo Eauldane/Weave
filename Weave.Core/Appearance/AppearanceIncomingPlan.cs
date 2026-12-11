@@ -44,7 +44,7 @@ public sealed class AppearanceIncomingPlan
     }
     public void Customize(Span<byte> incoming)
     {
-        if (HasCustomization) HumanCustomization.Merge(incoming[..HumanCustomizationLayout.NativeByteCount], customize!.Values.AsSpan(), customize.ApplyMask).CopyTo(incoming);
+        if (HasCustomization) HumanCustomizationLayout.Merge(incoming[..HumanCustomizationLayout.NativeByteCount], customize!.Values.AsSpan(), customize.ApplyMask).CopyTo(incoming);
     }
     private ulong Mainhand(AppearanceWeaponContext context)
     {

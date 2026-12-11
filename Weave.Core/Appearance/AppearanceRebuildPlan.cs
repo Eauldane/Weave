@@ -33,7 +33,7 @@ public static class AppearanceRebuildPlan
         var customize = current.Customize.ToArray();
         if (customization is not null)
         {
-            if (representation == 0) customize = HumanCustomization.Merge(customize, customization.Values.AsSpan(), customization.ApplyMask);
+            if (representation == 0) customize = HumanCustomizationLayout.Merge(customize, customization.Values.AsSpan(), customization.ApplyMask);
             else
                 for (var i = 0; i < HumanCustomizationLayout.RawRepresentationLength; i++) if ((customization.ApplyMask & (1UL << i)) != 0) customize[i] = customization.Values[i];
         }
