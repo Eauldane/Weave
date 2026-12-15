@@ -49,6 +49,7 @@ public sealed partial class ModsPanel
                 updatedMod = id; resetSelections = updated.Resets;
                 SelectConflictMod(id);
                 Changed(); status = resetSelections.IsEmpty ? "Mod updated" : $"Mod updated — Reset selections: {resetSelections.Length}";
+                if (!mod.MissingFiles.IsEmpty) status += $" — Missing files ({mod.MissingFiles.Length})";
             };
         }, token);
     }

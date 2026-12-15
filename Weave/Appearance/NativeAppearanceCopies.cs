@@ -107,7 +107,7 @@ public sealed unsafe partial class NativeAppearanceService
     {
         if (CopiesRestored(source)) return Task.CompletedTask;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        inheritedRestorations.Add((source, Environment.TickCount64, completion)); return completion.Task;
+        inheritedRestorations.Add((source, replayCompletions.Clock.ActiveMilliseconds, completion)); return completion.Task;
     }
     private bool CopiesRestored(AppearanceActor source)
     {
@@ -128,7 +128,7 @@ public sealed unsafe partial class NativeAppearanceService
         foreach (var work in inheritedRestorations.ToArray())
         {
             if (CopiesRestored(work.Source)) { inheritedRestorations.Remove(work); work.Completion.TrySetResult(); }
-            else if (Environment.TickCount64 - work.Started > 60_000)
+            else if (replayCompletions.Clock.TimedOut(work.Started))
             { inheritedRestorations.Remove(work); work.Completion.TrySetException(new TimeoutException("Copied appearance restoration timed out.")); }
         }
     }

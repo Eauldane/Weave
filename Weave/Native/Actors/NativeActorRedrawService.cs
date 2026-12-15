@@ -91,7 +91,8 @@ internal sealed class NativeActorRedrawService
             }
         }
     }
-    internal void Stop(Action<ImmutableArray<ActorRedrawResult>> completed, IEnumerable<ActorResourceActor> restore, Task appearanceStopped)
+    internal void Stop(Action<ImmutableArray<ActorRedrawResult>> completed, IEnumerable<ActorResourceActor> restore, Task appearanceStopped,
+        TimeSpan visualTimeout)
     {
         stopping = true; stopped = completed;
         if (framework.IsFrameworkUnloading) { Update(); return; }
@@ -99,7 +100,7 @@ internal sealed class NativeActorRedrawService
             .Distinct().Where(actors.IsCurrent).ToArray();
         var plans = affected
             .Select(actor => new ActorRedrawRestoration(actor, actors.Registry.Dependents(actor, includeLocalOnly: true).Where(actors.IsCurrent).ToImmutableArray()));
-        queue.Stop(plans, appearanceStopped); Update();
+        queue.Stop(plans, appearanceStopped, visualTimeout); Update();
     }
     internal void PollStop() { if (stopping && stopped is not null) Update(); }
     private sealed unsafe class Backend(NativeActorRouting actors, IObjectTable objects, ICondition conditions, IClientState client, ITargetManager targets,
@@ -122,7 +123,7 @@ internal sealed class NativeActorRedrawService
             var failure = screens.TryGetValue(actor.Generation, out var work)
                 ? work.Completion.IsFaulted ? work.Completion.Exception!.GetBaseException().Message : work.Completion.IsCanceled ? "Screen refresh cancelled." : null : null;
             return new(true, supported, blocked, Screen(actor) || NativeRedrawMemory.Eligible(native) && !NativeRedrawMemory.Fishing((Character*)native),
-                !Screen(actor) && NativeRedrawMemory.Hidden(native), client.IsGPosing && actor.Identity.Index is >= 201 and < 243, (nint)native->DrawObject,
+                !Screen(actor) && NativeRedrawMemory.Hidden(native), NativeRedrawPolicy.Direct(actor.Identity.Index, client.IsLoggedIn, client.IsGPosing), (nint)native->DrawObject,
                 supported && !blocked && NativeRedrawMemory.Ready(native), actors.Revision(actor), creation?.Generation ?? 0, creation?.Revision ?? 0, Screen(actor), failure);
         }
         public void Hide(ActorResourceActor actor, bool direct)

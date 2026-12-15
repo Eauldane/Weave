@@ -20,6 +20,7 @@ public sealed class MainWindow : Window, IDisposable
     private readonly ModsPanel mods;
     private readonly AppearancePanel appearance;
     private readonly NativeAppearanceService actors;
+    private readonly GameCustomizationData customization;
     private readonly ITargetManager targets;
     private readonly FileDialogManager dialogs = new();
     private NativeActor? selected;
@@ -32,8 +33,8 @@ public sealed class MainWindow : Window, IDisposable
 
     public MainWindow(string directory, IImcDefaults defaults, NativeResourceService resources, NativeAppearanceService actors, GameItemModels items, GameCustomizationData customization, ITextureProvider textures, ITargetManager targets) : base("Weave###Weave.Main")
     {
-        this.actors = actors; this.targets = targets;
-        mods = new(directory, defaults, resources, dialogs, items); appearance = new(Path.Combine(directory, "appearance.css"), actors, items, customization, textures, dialogs);
+        this.actors = actors; this.targets = targets; this.customization = customization;
+        mods = new(directory, defaults, resources, dialogs, items, customization, textures); appearance = new(Path.Combine(directory, "appearance.css"), actors, items, customization, textures, dialogs);
         mods.AvailableDesigns = () => appearance.Designs;
         mods.CurrentTargetIndex = () => targets.Target?.ObjectIndex;
         appearance.IsGearModded = resources.IsGearModded;
@@ -48,7 +49,7 @@ public sealed class MainWindow : Window, IDisposable
     public override void Draw()
     {
         using var style = ModernWindowStyle.PushContentPalette();
-        section = ModernTabBar.Draw("WeaveSections", ["Mods", "Appearance", "Collections", "Automation", "Advanced"], section);
+        section = ModernTabBar.Draw("WeaveSections", ["Mods", "Appearance", "Collections", "Changes", "Automation", "Advanced"], section);
         ImGui.Spacing(); ImGui.PushID(section);
         if (section == "Appearance")
         {
@@ -60,13 +61,20 @@ public sealed class MainWindow : Window, IDisposable
                 actor => { selected = actor; mods.SelectActor(actor); appearance.SelectActor(actor); },
                 () => { DrawActor(ref designTarget, "Apply to"); return designTarget; });
         }
-        else mods.Draw(section, () => { DrawActor(ref selected); mods.SelectActor(selected); });
+        else mods.Draw(section, () => { DrawActor(ref selected); mods.SelectActor(selected); },
+            (section is "Mods" or "Changes") && !appearance.Busy && actors.LocalPlayer is { } player
+                ? (item, token) => ApplyChangedObject(player, item, token) : null);
         if (mods.ConsumeLibraryFocus()) section = "Mods";
         if (mods.ConsumeSectionRequest() is { } requested) section = requested;
         if (appearance.ConsumeEditorFocus()) section = "Appearance";
         ImGui.PopID();
         dialogs.Draw();
     }
+
+    private Task ApplyChangedObject(NativeActor player, ModsPanel.ChangedObject item, CancellationToken token)
+        => item.Equipment is { } equipment ? actors.ApplyChangedItem(player, equipment.Id, equipment.Slot, token)
+            : item.Customization is { Part: "Hair" } hair ? actors.ApplyChangedHair(player, hair, customization, token)
+            : Task.CompletedTask;
     private void DrawActor(ref NativeActor? selection, string label = "Character")
     {
         try

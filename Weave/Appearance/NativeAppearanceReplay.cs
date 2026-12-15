@@ -33,11 +33,12 @@ public sealed unsafe partial class NativeAppearanceService
     {
         public ImmutableArray<ushort> BonusIds { get; init; } = [];
     }
-    private sealed class ReplayWork(ReplayEvent created)
+    private sealed class ReplayWork(ReplayEvent created, long started)
     {
         public ReplayEvent Created { get; } = created;
-        public long Started { get; } = Environment.TickCount64;
+        public long Started { get; } = started;
         public bool BonusQueued;
+        public bool ClothingRetried;
         public string? WaitReason;
 
         public bool WaitFor(string reason)
@@ -97,6 +98,7 @@ public sealed unsafe partial class NativeAppearanceService
             replayDestroyModel = destroyModel;
             InstallIncomingHooks(); replayDestroyModel.Enable(); replayDestroyActor.Enable(); replayEnable.Enable();
             framework.Update += UpdateReplay;
+            clientState.TerritoryChanged += LocalTerritoryChanged;
             replayInstalled = true;
         }
         catch
@@ -126,6 +128,7 @@ public sealed unsafe partial class NativeAppearanceService
         pendingRebuildEffects.Remove(actor.Index);
         if (rebuilds.GetValueOrDefault(actor.Index) is { Restoring: true }) rebuilds.Remove(actor.Index);
         var selection = replay.Set(Lifetime(actor), plan); pendingReplay.Remove(actor.Index);
+        RememberLocalAppearance(actor);
         replayStatus[actor.Generation] = "Retained";
         if (unfinished is not null && replay.IsCurrent(unfinished.Model))
         {
@@ -192,11 +195,15 @@ public sealed unsafe partial class NativeAppearanceService
     private void UpdateReplay(IFramework update)
     {
         if (replayStopping) return;
+        var clock = replayCompletions.Clock;
+        clock.Update(Environment.TickCount64, conditions[ConditionFlag.BetweenAreas] || conditions[ConditionFlag.BetweenAreas51]
+            || conditions[ConditionFlag.OccupiedInCutSceneEvent]);
         UpdateAppearanceLeases();
         DrainGameAppearanceChanges();
         replayGPose = clientState.IsGPosing;
         var current = objects.OfType<Dalamud.Game.ClientState.Objects.Types.ICharacter>().ToArray();
         replay.Observe(current.Select(a => new AppearanceActorIdentity(a.ObjectIndex, a.GameObjectId, a.Address, ((GameObject*)a.Address)->EntityId)));
+        RefreshLocalAppearance();
         RefreshTransformations();
         RefreshAppearanceCopies();
         replayCompletions.Update(NativeCurrent);
@@ -213,7 +220,7 @@ public sealed unsafe partial class NativeAppearanceService
             if (materialPreviews.TryGetValue(handle.Index, out var material) && material.Model != created.Model) ForgetMaterials(handle);
             pendingRebuildEffects.Remove(handle.Index);
             rebuilds[handle.Index] = new(handle, created.Model.Address, created.Base, created.Desired, ModelGeneration: created.Model.Generation);
-            pendingReplay[handle.Index] = new(created);
+            pendingReplay[handle.Index] = new(created, clock.ActiveMilliseconds);
         }
         RefreshRetainedEffects();
         foreach (var (index, work) in pendingReplay.ToArray())
@@ -222,11 +229,12 @@ public sealed unsafe partial class NativeAppearanceService
             try
             {
                 if (!SelectionCurrent(work.Created.Selection) || !replay.IsCurrent(work.Created.Model)) { pendingReplay.Remove(index); continue; }
-                if (Environment.TickCount64 - work.Started >= 60000) throw new TimeoutException($"Appearance replay timed out waiting for {work.WaitReason ?? "the model"}.");
+                if (clock.Paused) continue;
+                if (clock.TimedOut(work.Started)) throw new TimeoutException($"Appearance replay timed out waiting for {work.WaitReason ?? "the model"}.");
                 if (ApplyReplay(work))
                 {
                     pendingReplay.Remove(index); replayStatus[work.Created.Selection.Actor.Generation] = "Replayed";
-                    var elapsed = Environment.TickCount64 - work.Started;
+                    var elapsed = clock.ActiveMilliseconds - work.Started;
                     if (elapsed >= 1000)
                         log.Warning("Appearance replay for actor slot {Slot} took {ElapsedMs} ms. Last wait was for {Reason}.", index, elapsed, work.WaitReason ?? "the framework update");
                     if (SelectionCurrent(work.Created.Selection) && replay.IsCurrent(work.Created.Model)) work.Created.Selection.Value.Receipt?.Succeed(work.Created.Model);
@@ -249,7 +257,6 @@ public sealed unsafe partial class NativeAppearanceService
     }
     private bool ApplyReplay(ReplayWork work)
     {
-        if (conditions[ConditionFlag.BetweenAreas] || conditions[ConditionFlag.BetweenAreas51] || conditions[ConditionFlag.OccupiedInCutSceneEvent]) return work.WaitFor("the scene transition");
         var created = work.Created; var identity = created.Selection.Actor.Identity;
         var selected = created.Selection.Value;
         using var mutation = selected.Gate?.Enter(selected.GateVersion);
@@ -296,6 +303,23 @@ public sealed unsafe partial class NativeAppearanceService
         var parameters = state.Get<ParametersBody>(ModuleId.Parameters);
         var customize = CustomizeBuffer(human); var decal = DecalBuffer(human);
         if (parameters?.Parameters.Any(p => p.Apply && p.Id != 10) == true && customize.IsEmpty || parameters?.Parameters.Any(p => p.Apply && p.Id == 10) == true && decal.IsEmpty) return work.WaitFor("shader parameter buffers");
+        if (selected.Receipt?.Completion.IsCompleted == false
+            && selected.Lease?.Desired?.Get<EquipmentBody>(ModuleId.Equipment) is { } equipment)
+        {
+            var repairs = EquipmentPlan.ClothingRepairs(equipment, created.Desired.Equipment, Context(character, human).Equipment, work.ClothingRetried);
+            if (!repairs.IsEmpty)
+            {
+                CheckBindings(character, human, new(null, null, Equipment: new(repairs, [])));
+                foreach (var change in repairs)
+                {
+                    log.Warning("Retrying equipment for actor slot {Actor}, equipment slot {Slot}. Requested {Expected:X6}, drew {Actual:X6}.",
+                        actor.Index, change.Slot, change.Value & EquipmentPlan.ArmorItemMask, change.Before & EquipmentPlan.ArmorItemMask);
+                    QueueEquipment(character, human, change);
+                }
+                work.ClothingRetried = true;
+                return work.WaitFor("clothing update");
+            }
+        }
         var visibility = state.Get<VisibilityBody>(ModuleId.Visibility);
         if (selected.RestoreVisibility) visibility = new(created.Desired.Visibility, 21);
         if (visibility is not null) visibility = visibility with { Apply = (byte)(visibility.Apply & 21) };
@@ -357,6 +381,7 @@ public sealed unsafe partial class NativeAppearanceService
     {
         replayCompletions.Cancel();
         framework.Update -= UpdateReplay;
+        clientState.TerritoryChanged -= LocalTerritoryChanged;
         StopIncomingHooks();
         replayEnable?.Dispose(); replayDestroyActor?.Dispose(); replayDestroyModel?.Dispose();
         replayEnable = null; replayDestroyActor = null; replayDestroyModel = null;

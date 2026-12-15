@@ -11,14 +11,25 @@ public sealed class ActorResourceActor(ActorResourceIdentity identity, long gene
     public bool IsAlive => Volatile.Read(ref alive) != 0;
     internal void Expire() => Volatile.Write(ref alive, 0);
 }
-public readonly record struct ActorResourceSelection(NativeFileSnapshot? Snapshot, ActorResourceActor? Actor);
+public readonly record struct ActorResourceSelection(NativeFileSnapshot? Snapshot, ActorResourceActor? Actor)
+{
+    internal ActorModelBinding? Model { get; init; }
+}
 public sealed record ActorModelCreation(ActorResourceActor Actor, long Generation, long Revision);
+internal sealed class ActorModelBinding(ActorResourceActor actor, ActorModelCreation? creation = null,
+    NativeFileSnapshot? snapshot = null, ResourceGenerationTracker.Usage? usage = null)
+{
+    internal readonly ActorResourceActor Actor = actor;
+    internal readonly ActorModelCreation? Creation = creation;
+    internal readonly NativeFileSnapshot? Snapshot = snapshot;
+    internal volatile bool Expired;
+    internal void Expire() { Expired = true; usage?.Dispose(); }
+}
 public sealed class ActorResourceRegistry
 {
     private readonly object gate = new();
     private readonly Dictionary<nint, ActorResourceActor> actors = [];
-    private readonly Dictionary<nint, ActorResourceActor> models = [];
-    private readonly Dictionary<nint, ActorModelCreation> creations = [];
+    private readonly Dictionary<nint, ActorModelBinding> models = [];
     private readonly Dictionary<long, NativeFileSnapshot?> assignments = [];
     private readonly Dictionary<long, NativeFileSnapshot> policies = [];
     private readonly Dictionary<long, NativeFileSnapshot> designSettings = [];
@@ -55,7 +66,7 @@ public sealed class ActorResourceRegistry
         }
     }
     public ActorResourceActor? FindActor(nint address) { lock (gate) return actors.GetValueOrDefault(address); }
-    public ActorResourceActor? FindModel(nint address) { lock (gate) return models.GetValueOrDefault(address); }
+    public ActorResourceActor? FindModel(nint address) { lock (gate) return models.GetValueOrDefault(address)?.Actor; }
     public bool IsCurrent(ActorResourceActor actor) { lock (gate) return actor.IsAlive && actors.GetValueOrDefault(actor.Identity.Address) == actor; }
     public bool SetOwner(ActorResourceActor actor, ActorResourceActor? owner, bool local = true, bool temporary = true)
     {
@@ -113,24 +124,48 @@ public sealed class ActorResourceRegistry
     {
         lock (gate)
         {
-            if (address == 0 || !IsCurrent(actor)) return;
-            if (models.GetValueOrDefault(address) != actor) creations.Remove(address);
-            models[address] = actor;
+            if (address == 0 || !IsCurrent(actor) || models.GetValueOrDefault(address)?.Actor == actor) return;
+            RemoveModel(address);
+            models[address] = new(actor);
         }
     }
-    public void CreatedModel(nint address, ActorResourceActor actor, long revision)
+    public void CreatedModel(nint address, ActorResourceActor actor, NativeFileSnapshot? snapshot, ResourceGenerationTracker lifetimes)
     {
         lock (gate)
         {
             if (address == 0 || !IsCurrent(actor)) return;
-            models[address] = actor; creations[address] = new(actor, ++modelGeneration, revision);
+            var usage = snapshot is null ? null : lifetimes.BeginUsage(snapshot.Revision);
+            RemoveModel(address);
+            models[address] = new(actor, new(actor, ++modelGeneration, snapshot?.Revision ?? 0), snapshot, usage);
         }
+    }
+    public ActorResourceSelection WithModel(ActorResourceSelection selection, nint address)
+    {
+        lock (gate)
+            return models.TryGetValue(address, out var model) && model.Actor == selection.Actor
+                ? selection with { Model = model } : selection;
     }
     public ActorModelCreation? Creation(ActorResourceActor actor, nint model)
     {
-        lock (gate) return IsCurrent(actor) && creations.TryGetValue(model, out var value) && value.Actor == actor ? value : null;
+        lock (gate) return IsCurrent(actor) && models.TryGetValue(model, out var value) && value.Actor == actor ? value.Creation : null;
     }
-    public void ForgetModel(nint address) { lock (gate) { models.Remove(address); creations.Remove(address); } }
+    public void ForgetModel(nint address) { lock (gate) RemoveModel(address); }
+    public IDisposable? BeginModelDestruction(nint address)
+    {
+        lock (gate) return models.TryGetValue(address, out var model) ? new ModelDestruction(this, address, model) : null;
+    }
+    private sealed class ModelDestruction(ActorResourceRegistry registry, nint address, ActorModelBinding binding) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (registry.gate)
+                if (registry.models.GetValueOrDefault(address) == binding) registry.RemoveModel(address);
+        }
+    }
+    private void RemoveModel(nint address)
+    {
+        if (models.Remove(address, out var model)) model.Expire();
+    }
     public void ForgetActor(nint address) { lock (gate) { if (actors.TryGetValue(address, out var actor)) Remove(actor); } }
     public void ForgetActor(ActorResourceActor actor) { lock (gate) { if (IsCurrent(actor)) Remove(actor); } }
     public void Assign(ActorResourceActor actor, NativeFileSnapshot? snapshot)
@@ -221,7 +256,12 @@ public sealed class ActorResourceRegistry
     }
     public void Clear()
     {
-        lock (gate) { foreach (var actor in actors.Values) actor.Expire(); actors.Clear(); models.Clear(); creations.Clear(); assignments.Clear(); policies.Clear(); designSettings.Clear(); temporary.Clear(); owners.Clear(); }
+        lock (gate)
+        {
+            foreach (var actor in actors.Values) actor.Expire();
+            foreach (var model in models.Values) model.Expire();
+            actors.Clear(); models.Clear(); assignments.Clear(); policies.Clear(); designSettings.Clear(); temporary.Clear(); owners.Clear();
+        }
     }
     public void ClearAssignments() { lock (gate) { assignments.Clear(); policies.Clear(); designSettings.Clear(); temporary.Clear(); } }
     public NativeFileSnapshot[] AssignedSnapshots
@@ -233,6 +273,6 @@ public sealed class ActorResourceRegistry
         actor.Expire(); actors.Remove(actor.Identity.Address); assignments.Remove(actor.Generation); policies.Remove(actor.Generation); designSettings.Remove(actor.Generation); temporary.Remove(actor.Generation);
         owners.Remove(actor.Generation);
         foreach (var child in owners.Where(p => p.Value.Actor == actor).Select(p => p.Key).ToArray()) owners.Remove(child);
-        foreach (var address in models.Where(p => p.Value == actor).Select(p => p.Key).ToArray()) { models.Remove(address); creations.Remove(address); }
+        foreach (var address in models.Where(p => p.Value.Actor == actor).Select(p => p.Key).ToArray()) RemoveModel(address);
     }
 }

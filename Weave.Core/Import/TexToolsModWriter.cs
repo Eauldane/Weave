@@ -17,10 +17,12 @@ internal static class TexToolsModWriter
         {
             if (group.Type is not (GroupType.Single or GroupType.Multi)) throw new InvalidDataException("Unsupported TexTools option group.");
             writer.WriteStartObject(); writer.WriteString("Id", group.Id); writer.WriteString("Name", group.Name); writer.WriteString("Type", group.Type.ToString());
+            writer.WriteString("Description", group.Description);
             writer.WriteNumber("Priority", group.Priority); writer.WriteNumber("DefaultSettings", group.DefaultSelection); writer.WriteStartArray("Options");
             foreach (var option in group.Options)
             {
                 writer.WriteStartObject(); writer.WriteString("Id", option.Id); writer.WriteString("Name", option.Name); writer.WriteNumber("Priority", option.Priority);
+                writer.WriteString("Description", option.Description);
                 DataFields(writer, option.Data, mod.Directory); writer.WriteEndObject();
             }
             writer.WriteEndArray(); writer.WriteEndObject();

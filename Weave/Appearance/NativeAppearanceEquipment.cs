@@ -3,11 +3,52 @@ using Weave.Appearance.Core;
 using CommonSync.Contracts;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
+using Weave.Core;
 
 namespace Weave.Appearance;
 
 public sealed unsafe partial class NativeAppearanceService
 {
+    internal Task ApplyChangedHair(NativeActor actor, ChangedCustomization hair, GameCustomizationData customization, CancellationToken token)
+        => framework.RunOnFrameworkThread(() =>
+        {
+            const int hairField = 6;
+            Check(token);
+            var character = Character(actor);
+            var model = Model(character);
+            if (!IsHuman(model)) throw new InvalidOperationException("The current actor cannot change hairstyles.");
+            var current = HumanCustomization.Expand(new ReadOnlySpan<byte>(&((Human*)model)->Customize, HumanCustomizationLayout.NativeByteCount));
+            if (hair.RaceCode != ChangedCustomization.PlayerRaceCode(current[0], current[4], current[1])
+                || !customization.Get(current.AsSpan(), hairField).Choices.Any(choice => choice.Value == hair.Model))
+                throw new InvalidOperationException("This hairstyle is unavailable for the current character.");
+
+            var modelId = ActiveRebuild(actor, model)?.Desired.ModelId ?? EffectiveModelId(character);
+            var body = new CustomizationBody(modelId, 0, current.SetItem(hairField, (byte)hair.Model), 1UL << hairField);
+            RebuildCore(actor, AppearanceReplayIntent.Empty.State.With(body), token, applyModel: false);
+        });
+
+    internal Task ApplyChangedItem(NativeActor actor, uint id, byte slot, CancellationToken token)
+        => framework.RunOnFrameworkThread(() =>
+        {
+            Check(token);
+            var character = Character(actor);
+            var model = Model(character);
+            if (!IsHuman(model)) throw new InvalidOperationException("The current actor cannot wear equipment.");
+
+            ImmutableArray<EquipmentSlot> slots = slot == 0 && items.TryGetEquipmentModel(1, id, out _)
+                ? [new(slot, id, 0, 0, 1), new(1, id, 0, 0, 1)] : [new(slot, id, 0, 0, 1)];
+            var equipment = new EquipmentBody(slots, [], null);
+            if (slot < AppearanceModelEncoding.WeaponCount)
+            {
+                var context = Context(character, (Human*)model);
+                if (!EquipmentPlan.Create(equipment, context.Equipment, items).Changes.Any(change => change.Slot == slot))
+                    throw new InvalidOperationException("This weapon is incompatible with the current job.");
+            }
+
+            var patch = AppearanceReplayIntent.Empty.State.With(equipment);
+            RebuildCore(actor, patch, token, applyModel: false);
+        });
+
     internal bool IsWearing(NativeActor actor, byte slot, ulong id)
     {
         if (!items.TryGetEquipmentModel(slot, id, out var expected) || !IsCurrent(actor)) return false;

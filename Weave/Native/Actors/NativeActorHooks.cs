@@ -65,9 +65,14 @@ internal sealed unsafe class NativeActorHooks : IDisposable
     }
     private CharacterBase* CreateModel(uint model, CustomizeData* data, EquipmentModelId* equipment, byte usage)
     {
+        using var creation = actors.EnterCreation();
         var result = create!.OriginalDisposeSafe(model, data, equipment, usage); actors.Created((nint)result); return result;
     }
-    private void DestroyModel(nint model) { actors.Destroyed(model); destroyModel!.OriginalDisposeSafe(model); }
+    private void DestroyModel(nint model)
+    {
+        using var destruction = actors.Registry.BeginModelDestruction(model);
+        destroyModel!.OriginalDisposeSafe(model);
+    }
     private void DestroyActor(nint actor) { actors.ForgetActor(actor); destroyActor!.OriginalDisposeSafe(actor); }
     private void LoadWeapon(DrawDataContainer* drawData, DrawDataContainer.WeaponSlot slot, WeaponModelId value, byte redraw, byte fifth, byte skip, byte seventh, bool alternate)
     {

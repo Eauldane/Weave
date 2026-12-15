@@ -100,12 +100,13 @@ internal sealed class TexToolsConverter(ImportLimits limits)
                 for (var i = 0; i < length; i++)
                 {
                     var option = options[offset + i]; var optionId = ModJson.StableId(groupId, "option:" + i);
-                    imported.Add(new(optionId, Text(option, "Name", $"Option {offset + i + 1}"), ReadData(Items(Get(option, "ModsJsons"))), i));
+                    imported.Add(new(optionId, Text(option, "Name", $"Option {offset + i + 1}"), ReadData(Items(Get(option, "ModsJsons"))), i,
+                        Description: Text(option, "Description")));
                     if (Get(option, "IsChecked").ValueKind == JsonValueKind.True) defaults = type == GroupType.Single ? (ulong)i : defaults | (1UL << i);
                 }
                 var baseName = Text(group, "GroupName", $"Group {groups.Count + 1}"); if (chunks != 1) baseName += $", Part {chunk + 1}";
                 var groupName = baseName; var suffix = 2; while (!groupNames.Add(groupName)) groupName = $"{baseName} ({suffix++})";
-                groups.Add(new(groupId, groupName, type, groups.Count, defaults, imported.ToImmutable(), []));
+                groups.Add(new(groupId, groupName, type, groups.Count, defaults, imported.ToImmutable(), [], Description: Text(group, "Description")));
             }
         }
         token.ThrowIfCancellationRequested();

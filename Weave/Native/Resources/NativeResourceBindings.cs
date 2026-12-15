@@ -39,7 +39,7 @@ public sealed partial class NativeResourceService
         var native = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)actor.Actor.Identity.Address;
         if (native->DrawObject == null || redraw.Phase(actor.Actor) is { } phase && phase != ActorRedrawPhase.Finished)
             return new(CaptureOutcome.Unavailable, 0, [], null, [new(6, IssueCode.LocalResourceUnavailable, "Actor resources are still drawing.")]);
-        var loaded = snapshot is null ? [] : new NativeLoadedActorResources(router).Read(&native->DrawObject->Object, actors.Registry, actor.Actor);
+        var loaded = snapshot is null ? [] : new NativeLoadedActorResources(router, snapshot).Read(&native->DrawObject->Object, actors.Registry, actor.Actor);
         var (version, files) = capture.Capture(actor.Actor, snapshot, loaded);
         if (files.Any(f => f.Kind == LocalRedirectKind.SourceFile && !File.Exists(f.Target)))
             return new(CaptureOutcome.Unavailable, 0, [], null, [new(6, IssueCode.LocalResourceUnavailable, "A source file is unavailable.")]);
@@ -64,7 +64,7 @@ public sealed partial class NativeResourceService
             prepared = await Task.Run(() =>
             {
                 cancellation.Token.ThrowIfCancellationRequested(); plan.CheckFiles();
-                return PrepareCollection(Guid.NewGuid(), "CommonSync", plan.Collection, cancellation.Token);
+                return PrepareCollection(Guid.NewGuid(), "CommonSync", plan.Collection, cancellation.Token, plan.ResolvedFiles);
             }, cancellation.Token);
             return await framework.RunOnFrameworkThread(() =>
             {

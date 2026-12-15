@@ -9,6 +9,7 @@ namespace Weave;
 
 public sealed partial class NativeResourceService : IDisposable
 {
+    internal static readonly TimeSpan UnloadVisualTimeout = TimeSpan.FromSeconds(3);
     private readonly IGameInteropProvider interop;
     private readonly ISigScanner scanner;
     private readonly IFramework framework;
@@ -41,6 +42,7 @@ public sealed partial class NativeResourceService : IDisposable
     private NativeDeformerHooks? deformerHooks;
     private NativeShaderResources? shaderResources;
     private NativeShaderHooks? shaderHooks;
+    private NativeMeshHook? meshHook;
     private NativePapHooks? papHooks;
     private NativePathHooks? pathHooks;
     private NativeScreenViews? screenViews;
@@ -48,6 +50,7 @@ public sealed partial class NativeResourceService : IDisposable
     private readonly TaskCompletionSource assignmentsCleared = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Action? pollStop;
+    internal Action<string>? UnloadDelayed { private get; set; }
     public Task AssignmentsCleared => assignmentsCleared.Task;
     public Task Stopped => stopped.Task;
     public void PollStop()
@@ -123,6 +126,23 @@ public sealed partial class NativeResourceService : IDisposable
         });
         return await Task.WhenAll(tickets.Select(ticket => ticket.Completion));
     }
+    internal NativeMeshHook MeshHook()
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        return meshHook ??= new(interop);
+    }
+
+    internal void StopProfiling()
+    {
+        if (meshHook == null) return;
+        meshHook.Sample = null;
+        if (meshHook.Resources != null) return;
+        meshHook.Dispose();
+        meshHook = null;
+    }
+
+    internal bool ShaderOverrides => router.HasShaderOverrides;
+
     private void Initialize(NativeFileSnapshot? snapshot)
     {
         hooks ??= new(interop, scanner, router, log, actors, resource => vfxHooks?.ObserveResource(resource), capture);
@@ -132,10 +152,11 @@ public sealed partial class NativeResourceService : IDisposable
         copyHooks ??= new(interop, actors);
         shaderResources ??= new(scanner, router);
         deformerHooks ??= new(interop, scanner, pathHooks.HumanTable, actors, router, shaderResources);
+        MeshHook().Resources = shaderResources;
         shaderHooks ??= new(interop, scanner, pathHooks.HumanTable, shaderResources);
         animationHooks ??= new(interop, scanner, actors, conditions, router.TimelineCache, framework);
         vfxHooks ??= new(interop, scanner, actors, router, framework);
-        papHooks ??= new(interop, scanner, router, actors, framework, log, capture);
+        papHooks ??= new(interop, scanner, router, actors, framework, log, capture, hooks.ObservePendingRead);
         modelHooks ??= new(interop, router, actors);
         if (snapshot?.Metadata?.Count > 0 || recoveredMetadata) metadataHooks ??= new(interop, router);
     }
@@ -198,14 +219,15 @@ public sealed partial class NativeResourceService : IDisposable
         ReclaimLocalSnapshots(framework);
         NotifyLocalChanged(actor.Actor);
     });
-    private (NativeFileSnapshot Snapshot, string? Directory) PrepareCollection(Guid collection, string name, EffectiveCollection resolved, CancellationToken token)
+    private (NativeFileSnapshot Snapshot, string? Directory) PrepareCollection(Guid collection, string name, EffectiveCollection resolved,
+        CancellationToken token, ImmutableArray<ResolvedFile> syncedFiles = default)
     {
         token.ThrowIfCancellationRequested(); var compiled = CollectionAssetCompiler.Compile(resolved, readGameFile, token);
         var prepared = snapshotStorage.Prepare(resolved, compiled, token);
         NativeFileSnapshot? snapshot = null;
         try
         {
-            snapshot = router.Prepare(collection, name, prepared.Files) with { Metadata = compiled.Plan, LogicalFiles = resolved.Files, LogicalMetadata = resolved.Metadata };
+            snapshot = router.Prepare(collection, name, prepared.Files, syncedFiles) with { Metadata = compiled.Plan, LogicalFiles = resolved.Files, LogicalMetadata = resolved.Metadata };
             if (prepared.Directory is not null) generatedSnapshots[snapshot.Revision] = prepared.Directory;
             cacheRecords[snapshot.Revision] = cacheRecovery.Save(router.ExportCache(snapshot), prepared.Directory);
             return (snapshot, prepared.Directory);
@@ -262,6 +284,24 @@ public sealed partial class NativeResourceService : IDisposable
         void Stop()
         {
             var affected = hooks is null || framework.IsFrameworkUnloading ? [] : CaptureActorSelections().Where(pair => pair.Value is not null).Select(pair => pair.Key).ToArray();
+            var started = Stopwatch.GetTimestamp();
+            var phase = "restoring actor appearance";
+            string? reportedPhase = null;
+            void ReportUnload(IFramework _)
+            {
+                if (phase == "restoring actor appearance" && appearanceStopped.IsCompleted) phase = "restoring actor draw state";
+                if (framework.IsFrameworkUnloading || reportedPhase == phase || Stopwatch.GetElapsedTime(started) < UnloadVisualTimeout) return;
+                var (activeCalls, pendingReads) = hooks?.FileReadStatus() ?? default;
+                log.Warning("Weave is still unloading: {Phase}. Active file callbacks: {Active}. Queued reads: {Queued}.", phase, activeCalls, pendingReads);
+                if (reportedPhase is null)
+                {
+                    try { UnloadDelayed?.Invoke(phase); }
+                    catch (Exception exception) { log.Debug(exception, "Could not show the Weave unload notification."); }
+                }
+                reportedPhase = phase;
+            }
+            framework.Update += ReportUnload;
+            hooks?.StopRedirecting(); papHooks?.StopRedirecting();
             router.Clear(); router.SetInterface(null);
             foreach (var lease in leases.Leases) leases.BeginRelease(lease.Owner);
             lock (assignmentGate) { actors.Registry.ClearAssignments(); assignmentSnapshots = []; }
@@ -276,14 +316,20 @@ public sealed partial class NativeResourceService : IDisposable
                 void Finish(IFramework update)
                 {
                     if (!appearanceStopped.IsCompleted) return;
+                    phase = "waiting for animation and effect callbacks";
                     if (papHooks?.TryStop() == false || animationHooks?.TryStop() == false || vfxHooks?.TryStop() == false) return;
+                    phase = "waiting for native file reads";
+                    if (hooks?.TryDrainFileReads(framework.IsFrameworkUnloading) == false) return;
+                    framework.Update -= ReportUnload;
+                    UnloadDelayed = null;
                     framework.Update -= Finish; pollStop = null;
-                    try { screenViews?.Dispose(); copyHooks?.Dispose(); modelHooks?.Dispose(); metadataHooks?.Dispose(); shaderHooks?.Dispose(); deformerHooks?.Dispose(); vfxHooks?.Dispose(); animationHooks?.Dispose(); actorHooks?.Dispose(); pathHooks?.Dispose(); subresourceHooks?.Dispose(); hooks?.Dispose(); }
+                    try { screenViews?.Dispose(); copyHooks?.Dispose(); modelHooks?.Dispose(); metadataHooks?.Dispose(); shaderHooks?.Dispose(); meshHook?.Dispose(); deformerHooks?.Dispose(); vfxHooks?.Dispose(); animationHooks?.Dispose(); actorHooks?.Dispose(); pathHooks?.Dispose(); subresourceHooks?.Dispose(); hooks?.Dispose(); }
                     finally { router.Lifetimes.Stop(); actors.Dispose(); _ = StopTimelineJournal(); }
                 }
                 pollStop = () => Finish(framework);
-                if (!appearanceStopped.IsCompleted || papHooks?.TryStop() == false || animationHooks?.TryStop() == false || vfxHooks?.TryStop() == false) framework.Update += Finish; else Finish(framework);
-            }, affected, appearanceStopped);
+                framework.Update += Finish;
+                Finish(framework);
+            }, affected, appearanceStopped, UnloadVisualTimeout);
         }
         if (framework.IsInFrameworkUpdateThread) Stop(); else _ = framework.RunOnFrameworkThread(Stop);
     }

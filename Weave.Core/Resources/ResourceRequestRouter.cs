@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using CommonSync.Contracts;
 
@@ -11,6 +12,10 @@ public sealed record NativeFileRoute(LocalRedirectKind Kind, string Target, stri
     public long Revision { get; init; }
     public bool ContextOnly { get; init; }
     public bool Equipment { get; init; }
+    public string? PapIdentity { get; init; }
+    internal bool SharedAsset => RequestPath.StartsWith("|weave-asset-", StringComparison.Ordinal);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SharedIdentity => SharedAsset ? RequestPath : PapIdentity;
 }
 public sealed record NativeFileSnapshot(Guid Collection, string Name, long Revision, ImmutableDictionary<string, NativeFileRoute> Files)
 {
@@ -31,14 +36,16 @@ public sealed class ResourceRequestRouter
     private readonly ConcurrentDictionary<long, (string Prefix, long Revision)> recoveredNames = [];
     private readonly object aliasGate = new();
     private readonly Dictionary<string, NativeFileRoute> compactRoutes = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, NativeFileRoute> aliases = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<NativeFileRoute>> aliases = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<long, NativeFileRoute>> sharedAssets = new(StringComparer.Ordinal);
+    private readonly Dictionary<long, HashSet<string>> assetNames = [];
     private long aliasId;
     private readonly ThreadLocal<int> suppressed = new(() => 0);
     public ActorResourceActor? CurrentActor => context.Value?.Actor;
     public nint CurrentContainer => context.Value is { Container: true } current ? current.ContainerHandle : 0;
-    private sealed record Context(NativeFileSnapshot? Snapshot, nint ReadHandle = 0, NativeFileSnapshot? ReadSnapshot = null, bool Container = false, uint ContainerType = 0, nint ContainerHandle = 0, ActorResourceActor? Actor = null);
+    private sealed record Context(NativeFileSnapshot? Snapshot, nint ReadHandle = 0, NativeFileSnapshot? ReadSnapshot = null, bool Container = false, uint ContainerType = 0, nint ContainerHandle = 0, ActorResourceActor? Actor = null, ActorModelBinding? Model = null);
     private readonly ThreadLocal<Context?> context = new();
-    private sealed record PendingPath(string Path, uint Type, NativeFileSnapshot? Snapshot, ActorResourceActor? Actor);
+    private sealed record PendingPath(string Path, uint Type, ActorResourceSelection Selection);
     private readonly ThreadLocal<PendingPath?> pending = new();
     public ResourceGenerationTracker Lifetimes { get; } = new();
     public TimelineCachePolicy TimelineCache { get; } = new();
@@ -59,7 +66,7 @@ public sealed class ResourceRequestRouter
         if (suppressed.Value != 0) return;
         if (string.IsNullOrEmpty(path)) { pending.Value = null; return; }
         if (selection.Snapshot is not null && !Lifetimes.IsRetired(selection.Snapshot.Revision)) generations.TryAdd(selection.Snapshot.Revision, selection.Snapshot);
-        pending.Value = new(Normalize(path), type, selection.Snapshot, selection.Actor);
+        pending.Value = new(Normalize(path), type, selection);
     }
     public IDisposable EnterRequest(string? path, uint type, uint? category = null, Func<ActorResourceActor, bool>? isCurrent = null)
     {
@@ -73,17 +80,35 @@ public sealed class ResourceRequestRouter
         if (matched) pending.Value = null;
         var container = current?.Container == true && (current.ContainerType == 0 ||
             current.ContainerType == 0x6D74726C && type is 0x746578 or 0x7368706B || current.ContainerType == 0x61766678 && type is 0x736364 or 0x61746578);
-        var valid = !matched || hint!.Actor is not { } actor || actor.IsAlive && (isCurrent?.Invoke(actor) ?? true);
-        var snapshot = container ? current!.Snapshot : matched ? valid ? hint!.Snapshot : null
-            : current?.Container == true ? Active : Current;
-        var requestActor = container ? current!.Actor : matched ? valid ? hint!.Actor : null : current?.Container == true ? null : current?.Actor;
-        return Enter(new(snapshot, current?.ReadHandle ?? 0, current?.ReadSnapshot, container, current?.ContainerType ?? 0, container ? current!.ContainerHandle : 0, requestActor));
+        if (container) return Enter(current!);
+        var selection = current?.Container == true ? new ActorResourceSelection(Active, null)
+            : new ActorResourceSelection(Current, current?.Actor) { Model = current?.Model };
+        if (matched)
+        {
+            var recorded = hint!.Selection;
+            var stalePap = type == 0x706170 && (recorded.Model is { Expired: true }
+                || selection.Actor is not null && (recorded.Actor != selection.Actor || recorded.Model != selection.Model));
+            if (!stalePap)
+                selection = recorded.Actor is { } actor && (!actor.IsAlive || isCurrent?.Invoke(actor) == false)
+                    ? default : recorded;
+        }
+        // A live model can still have the previous skeleton after its actor changes collection.
+        var snapshot = type == 0x706170 && selection.Model is { } model
+            ? model.Expired ? null : model.Snapshot
+            : selection.Snapshot;
+        return Enter(new(snapshot, current?.ReadHandle ?? 0, current?.ReadSnapshot, Actor: selection.Actor, Model: selection.Model));
     }
 
-    public NativeFileSnapshot Prepare(Guid collection, string name, ImmutableArray<LocalRedirect> files)
+    public NativeFileSnapshot Prepare(Guid collection, string name, ImmutableArray<LocalRedirect> files,
+        ImmutableArray<ResolvedFile> syncedFiles = default)
     {
+        var immutable = syncedFiles.IsDefaultOrEmpty ? null : syncedFiles
+            .Where(file => Path.GetFileNameWithoutExtension(file.AbsoluteLocalPath).Equals(file.Hash.ToString(), StringComparison.OrdinalIgnoreCase))
+            .Select(file => Normalize(Path.GetFullPath(file.AbsoluteLocalPath))).ToHashSet(StringComparer.Ordinal);
         var version = Interlocked.Increment(ref revision);
         var routes = ImmutableDictionary.CreateBuilder<string, NativeFileRoute>(StringComparer.Ordinal);
+        var papFiles = new List<(NativeFileRoute Route, string Identity)>();
+        var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var file in files)
         {
             var path = Normalize(file.GamePath); CanonicalCodec.ValidateResourcePath(path);
@@ -102,18 +127,69 @@ public sealed class ResourceRequestRouter
             if (target.Contains('|') || target.Contains('\0')) throw new InvalidDataException("Invalid native resource path.");
             var equipment = kind != 'c' && IsEquipmentPath(path);
             if (equipment) kind = char.ToUpperInvariant(kind);
-            var request = $"{prefix}{version:x}_{kind}|{target}";
-            routes.Add(path, new(file.Kind, target, request) { Revision = version, ContextOnly = kind == 'c', Equipment = equipment });
+            var request = file.Kind == LocalRedirectKind.SourceFile && immutable?.Contains(target) == true && CanShare(path, target)
+                ? AssetPath(target, equipment) : $"{prefix}{version:x}_{kind}|{target}";
+            var route = new NativeFileRoute(file.Kind, target, request) { Revision = version, ContextOnly = kind == 'c', Equipment = equipment };
+            routes.Add(path, route);
+            if (path.EndsWith(".pap", StringComparison.Ordinal))
+            {
+                if (file.Kind == LocalRedirectKind.SourceFile && !hashes.ContainsKey(target))
+                {
+                    using var input = File.OpenRead(target);
+                    hashes.Add(target, Convert.ToHexStringLower(SHA256.HashData(input)));
+                }
+                var identity = file.Kind == LocalRedirectKind.SourceFile ? hashes[target] : target;
+                papFiles.Add((route, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{kind}|{identity}")))));
+            }
         }
-        Lifetimes.Register(version);
-        if (routes.Keys.Any(path => path.EndsWith(".shpk", StringComparison.Ordinal))) Volatile.Write(ref shaderOverrides, 1);
-        TimelineCache.Observe(routes.Keys);
         var snapshot = new NativeFileSnapshot(collection, name, version, routes.ToImmutable())
         {
             LogicalFiles = routes.OrderBy(r => r.Key, StringComparer.Ordinal).Select(r => new LocalRedirect(r.Key, r.Value.Kind, r.Value.Target)).ToImmutableArray(),
         };
-        foreach (var route in routes.Where(r => r.Key.EndsWith(".pap", StringComparison.Ordinal)).Select(r => r.Value)) Compact(route);
+        lock (aliasGate)
+        {
+            var preparedAliases = papFiles.Select(file => (Original: file.Route.RequestPath,
+                Alias: file.Route with { RequestPath = PapAlias(file.Identity), PapIdentity = file.Identity })).ToArray();
+            foreach (var group in preparedAliases.GroupBy(file => file.Alias.RequestPath, StringComparer.Ordinal))
+                if (group.Select(file => file.Alias.PapIdentity).Distinct(StringComparer.Ordinal).Skip(1).Any())
+                    throw new InvalidDataException("Conflicting PAP aliases in a resource snapshot.");
+            foreach (var file in preparedAliases) ValidateAlias(file.Alias);
+            Lifetimes.Register(version);
+            RegisterAssets(snapshot);
+            foreach (var file in preparedAliases) RegisterAlias(file.Original, file.Alias);
+        }
+        if (routes.Keys.Any(path => path.EndsWith(".shpk", StringComparison.Ordinal))) Volatile.Write(ref shaderOverrides, 1);
+        TimelineCache.Observe(routes.Keys);
         return snapshot;
+    }
+
+    private static bool CanShare(string path, string target)
+        => path.StartsWith("chara/", StringComparison.Ordinal) && Path.GetExtension(path) is ".mdl" or ".tex"
+            && Path.GetExtension(path) == Path.GetExtension(target);
+
+    private static string AssetPath(string target, bool equipment) => $"|weave-asset-{(equipment ? 'e' : 's')}|{target}";
+
+    private void RegisterAssets(NativeFileSnapshot snapshot)
+    {
+        foreach (var route in snapshot.Files.Values)
+        {
+            if (!route.SharedAsset) continue;
+            if (!assetNames.TryGetValue(route.Revision, out var names)) assetNames.Add(route.Revision, names = []);
+            names.Add(route.RequestPath);
+            if (!sharedAssets.TryGetValue(route.RequestPath, out var owners)) sharedAssets.Add(route.RequestPath, owners = []);
+            owners[route.Revision] = route;
+        }
+    }
+
+    private static bool ValidAsset(RecoveredResourceRoute file, long revision)
+    {
+        var route = file.Route;
+        var stem = Path.GetFileNameWithoutExtension(route.Target);
+        return route.Revision == revision && route.Kind == LocalRedirectKind.SourceFile && !route.ContextOnly
+            && route.PapIdentity is null && route.Equipment == IsEquipmentPath(file.GamePath)
+            && Path.IsPathFullyQualified(route.Target) && !route.Target.Contains('|') && !route.Target.Contains('\0')
+            && stem.Length == 64 && stem.All(char.IsAsciiHexDigitLower) && CanShare(file.GamePath, route.Target)
+            && route.RequestPath == AssetPath(route.Target, route.Equipment);
     }
     public ResourceCacheSnapshot ExportCache(NativeFileSnapshot snapshot)
     {
@@ -121,7 +197,7 @@ public sealed class ResourceRequestRouter
         lock (aliasGate)
             return new(native.Prefix, snapshot.Collection, snapshot.Name, native.Revision,
                 snapshot.Files.Select(p => new RecoveredResourceRoute(p.Key, p.Value with { Revision = native.Revision })).ToImmutableArray(),
-                aliases.Values.Where(r => r.Revision == snapshot.Revision).Select(r => r with { Revision = native.Revision }).ToImmutableArray(), snapshot.Metadata is not null,
+                aliases.Values.SelectMany(routes => routes).Where(r => r.Revision == snapshot.Revision).Select(r => r with { Revision = native.Revision }).ToImmutableArray(), snapshot.Metadata is not null,
                 CanonicalCodec.EncodeBody(snapshot.LogicalMetadata), snapshot.Metadata?.CopyEqpDefaults() ?? [], snapshot.Metadata?.CopyCmpDefaults() ?? [], snapshot.LogicalFiles);
     }
     public NativeFileSnapshot RestoreCache(ResourceCacheSnapshot cache)
@@ -134,7 +210,8 @@ public sealed class ResourceRequestRouter
         foreach (var file in cache.Files)
         {
             CanonicalCodec.ValidateResourcePath(file.GamePath);
-            if (!Decode(cache.Prefix, file.Route.RequestPath, out var decoded) || decoded.Revision != cache.Revision || decoded != file.Route)
+            if (file.Route.SharedAsset ? !ValidAsset(file, cache.Revision)
+                : !Decode(cache.Prefix, file.Route.RequestPath, out var decoded) || decoded.Revision != cache.Revision || decoded != file.Route)
                 throw new InvalidDataException("Recovered resource route does not match its identity.");
             routes.Add(file.GamePath, file.Route with { Revision = restoredRevision });
         }
@@ -143,20 +220,25 @@ public sealed class ResourceRequestRouter
             var original = routes.Values.FirstOrDefault(r => r.Target == alias.Target && r.Kind == alias.Kind &&
                 r.ContextOnly == alias.ContextOnly && r.Equipment == alias.Equipment)
                 ?? throw new InvalidDataException("Recovered resource alias has no route.");
-            if (!alias.RequestPath.StartsWith("|w", StringComparison.Ordinal) || alias.RequestPath.Length < 20 || alias.RequestPath[18] != '|' || alias.Revision != cache.Revision)
+            if (!alias.RequestPath.StartsWith("|w", StringComparison.Ordinal) || alias.RequestPath.Length < 20 || alias.RequestPath[18] != '|' || alias.Revision != cache.Revision
+                || alias.PapIdentity is { } identity && (identity.Length != 64 || !identity.All(char.IsAsciiHexDigitLower) || alias.RequestPath != PapAlias(identity)))
                 throw new InvalidDataException("Invalid recovered resource alias.");
             restoredAliases.Add((original.RequestPath, alias with { Revision = restoredRevision }));
         }
         lock (aliasGate)
         {
-            if (recovered.ContainsKey((cache.Prefix, cache.Revision)) || restoredAliases.Select(a => a.Alias.RequestPath).Distinct(StringComparer.Ordinal).Count() != restoredAliases.Count
-                || restoredAliases.Any(a => aliases.ContainsKey(a.Alias.RequestPath)))
+            if (recovered.ContainsKey((cache.Prefix, cache.Revision)) || restoredAliases.Distinct().Count() != restoredAliases.Count
+                || restoredAliases.GroupBy(a => a.Alias.RequestPath, StringComparer.Ordinal).Any(group =>
+                    group.Skip(1).Any() && (group.First().Alias.PapIdentity is null
+                        || group.Select(a => a.Alias.PapIdentity).Distinct(StringComparer.Ordinal).Skip(1).Any())))
                 throw new InvalidDataException("Duplicate recovered resource identity.");
-            foreach (var alias in restoredAliases) { aliases.Add(alias.Alias.RequestPath, alias.Alias); compactRoutes[alias.Original] = alias.Alias; }
+            foreach (var alias in restoredAliases) ValidateAlias(alias.Alias);
+            foreach (var alias in restoredAliases) RegisterAlias(alias.Original, alias.Alias);
             Lifetimes.RegisterRecovered(restoredRevision);
             recoveredNames[restoredRevision] = (cache.Prefix, cache.Revision);
             var snapshot = new NativeFileSnapshot(cache.Collection, cache.Name, restoredRevision, routes.ToImmutable())
             { Metadata = plan, LogicalFiles = cache.LogicalFiles, LogicalMetadata = metadata };
+            RegisterAssets(snapshot);
             generations[restoredRevision] = snapshot; recovered[(cache.Prefix, cache.Revision)] = restoredRevision;
             if (routes.Keys.Any(path => path.EndsWith(".shpk", StringComparison.Ordinal))) Volatile.Write(ref shaderOverrides, 1);
             TimelineCache.Observe(routes.Keys); return snapshot;
@@ -188,12 +270,17 @@ public sealed class ResourceRequestRouter
         var native = recoveredNames.TryGetValue(snapshot.Revision, out var previous) ? previous : (Prefix: prefix, Revision: snapshot.Revision);
         return new(LocalRedirectKind.GamePathSwap, path, $"{native.Prefix}{native.Revision:x}_c|{path}") { Revision = snapshot.Revision, ContextOnly = true };
     }
+    public IDisposable EnterActor(ActorResourceSelection selection)
+        => EnterSnapshot(selection, true);
     public IDisposable EnterSnapshot(NativeFileSnapshot? snapshot, bool preserveContainer = false, ActorResourceActor? actor = null)
+        => EnterSnapshot(new ActorResourceSelection(snapshot, actor), preserveContainer);
+    private IDisposable EnterSnapshot(ActorResourceSelection selection, bool preserveContainer)
     {
         if (preserveContainer && context.Value is { Container: true } container) return Enter(container);
+        var snapshot = selection.Snapshot;
         if (snapshot is not null && Lifetimes.IsRetired(snapshot.Revision)) snapshot = null;
         if (snapshot is not null) generations.TryAdd(snapshot.Revision, snapshot);
-        return Enter(new(snapshot, context.Value?.ReadHandle ?? 0, context.Value?.ReadSnapshot, Actor: actor));
+        return Enter(new(snapshot, context.Value?.ReadHandle ?? 0, context.Value?.ReadSnapshot, Actor: selection.Actor, Model: selection.Model));
     }
     public NativeFileRoute Compact(NativeFileRoute route)
     {
@@ -204,14 +291,77 @@ public sealed class ResourceRequestRouter
             if (compactRoutes.TryGetValue(route.RequestPath, out var existing)) return existing;
             var path = $"{aliasPrefix}{++aliasId:x}";
             var compact = route with { RequestPath = path };
-            aliases.Add(path, compact); compactRoutes.Add(route.RequestPath, compact); return compact;
+            ValidateAlias(compact);
+            RegisterAlias(route.RequestPath, compact);
+            return compact;
         }
+    }
+
+    private static string PapAlias(string identity) => $"|w{identity[..16]}|p";
+
+    private void ValidateAlias(NativeFileRoute alias)
+    {
+        if (aliases.TryGetValue(alias.RequestPath, out var existing)
+            && (alias.PapIdentity is null || existing[0].PapIdentity != alias.PapIdentity
+                || existing[0].Kind != alias.Kind || existing[0].ContextOnly != alias.ContextOnly
+                || alias.Kind == LocalRedirectKind.GamePathSwap && existing[0].Target != alias.Target))
+            throw new InvalidDataException("Conflicting resource aliases.");
+    }
+
+    private void RegisterAlias(string original, NativeFileRoute alias)
+    {
+        if (!aliases.TryGetValue(alias.RequestPath, out var routes)) aliases.Add(alias.RequestPath, routes = []);
+        if (!routes.Contains(alias)) routes.Add(alias);
+        compactRoutes[original] = alias;
     }
     public IDisposable EnterRead(string requestPath, nint handle, uint type = 0)
     {
         TryGetSnapshot(requestPath, out var snapshot);
         var actor = context.Value is { } current && current.Snapshot == snapshot ? current.Actor : null;
         return Enter(new(snapshot, handle, snapshot, type is 0 or 0x6D74726C or 0x61766678, type, handle, actor));
+    }
+
+    public IDisposable? TryEnterRead(ref NativeFileRoute route, nint handle, uint type)
+    {
+        if (route.SharedAsset)
+        {
+            lock (aliasGate)
+            {
+                if (!sharedAssets.TryGetValue(route.RequestPath, out var owners)) return null;
+                if (owners.TryGetValue(route.Revision, out var preferred) && EnterOwnedRead(preferred, handle, type) is { } scope)
+                    return scope;
+                foreach (var candidate in owners.Values)
+                    if (EnterOwnedRead(candidate, handle, type) is { } read)
+                    {
+                        route = candidate;
+                        return read;
+                    }
+                return null;
+            }
+        }
+        if (route.PapIdentity is null) return EnterOwnedRead(route, handle, type);
+        lock (aliasGate)
+        {
+            if (EnterOwnedRead(route, handle, type) is { } scope) return scope;
+            if (!aliases.TryGetValue(route.RequestPath, out var references)) return null;
+            foreach (var candidate in references)
+                if (EnterOwnedRead(candidate, handle, type) is { } replacement)
+                {
+                    route = candidate;
+                    return replacement;
+                }
+            return null;
+        }
+    }
+
+    private IDisposable? EnterOwnedRead(NativeFileRoute route, nint handle, uint type)
+    {
+        if (Lifetimes.BeginUsage(route.Revision) is not { } usage) return null;
+        generations.TryGetValue(route.Revision, out var snapshot);
+        var previous = context.Value;
+        var actor = previous is not null && previous.Snapshot == snapshot ? previous.Actor : null;
+        context.Value = new(snapshot, handle, snapshot, type is 0 or 0x6D74726C or 0x61766678, type, handle, actor);
+        return new ContextScope(this, previous, usage);
     }
     public IDisposable EnterContainer(string? requestPath, nint handle, uint type = 0)
     {
@@ -231,12 +381,18 @@ public sealed class ResourceRequestRouter
         if (!Lifetimes.IsRetired(revision) || Active?.Revision == revision) return false;
         lock (aliasGate)
         {
+            if (assetNames.Remove(revision, out var names))
+                foreach (var name in names)
+                    if (sharedAssets[name].Remove(revision) && sharedAssets[name].Count == 0) sharedAssets.Remove(name);
             foreach (var entry in compactRoutes.Where(p => p.Value.Revision == revision).ToArray())
             {
-                aliases.Remove(entry.Value.RequestPath); compactRoutes.Remove(entry.Key);
+                var references = aliases[entry.Value.RequestPath];
+                references.Remove(entry.Value);
+                if (references.Count == 0) aliases.Remove(entry.Value.RequestPath);
+                compactRoutes.Remove(entry.Key);
             }
+            return generations.TryRemove(revision, out _) || names is not null;
         }
-        return generations.TryRemove(revision, out _);
     }
     private IDisposable Enter(Context next)
     {
@@ -255,13 +411,33 @@ public sealed class ResourceRequestRouter
         private bool disposed;
         public void Dispose() { if (disposed) return; disposed = true; owner.suppressed.Value--; }
     }
-    public bool TryRead(string requestPath, out NativeFileRoute route)
+    public bool TryRead(string requestPath, out NativeFileRoute route, NativeFileSnapshot? snapshot = null)
     {
         route = null!;
+        if (requestPath.StartsWith("|weave-asset-", StringComparison.Ordinal))
+        {
+            lock (aliasGate)
+            {
+                if (!sharedAssets.TryGetValue(requestPath, out var owners)) return false;
+                if ((snapshot ?? Current) is { } preferred && owners.TryGetValue(preferred.Revision, out var match)
+                    && Lifetimes.CanRead(match.Revision)) { route = match; return true; }
+                if (snapshot is not null) return false;
+                foreach (var candidate in owners.Values)
+                    if (Lifetimes.CanRead(candidate.Revision)) { route = candidate; return true; }
+                return false;
+            }
+        }
         if (!requestPath.StartsWith("|weave_", StringComparison.Ordinal))
         {
             if (!requestPath.StartsWith("|w", StringComparison.Ordinal)) return false;
-            lock (aliasGate) return aliases.TryGetValue(requestPath, out route!);
+            lock (aliasGate)
+            {
+                if (!aliases.TryGetValue(requestPath, out var references)) return false;
+                var preferred = Current?.Revision;
+                route = (preferred is null ? null : references.Find(candidate => candidate.Revision == preferred && Lifetimes.CanRead(candidate.Revision)))
+                    ?? references.Find(candidate => Lifetimes.CanRead(candidate.Revision))!;
+                return route is not null;
+            }
         }
         if (Decode(prefix, requestPath, out route)) return true;
         if (recovered.IsEmpty || requestPath.Length < 40) return false;
@@ -271,7 +447,7 @@ public sealed class ResourceRequestRouter
     }
     public bool IsEquipmentRedirected(string requestPath, NativeFileSnapshot snapshot)
     {
-        if (!TryRead(requestPath, out var route) || route.Revision != snapshot.Revision || route.ContextOnly)
+        if (!TryRead(requestPath, out var route, snapshot) || route.Revision != snapshot.Revision || route.ContextOnly)
             return false;
         if (route.Equipment) return true;
         if (!recoveredNames.ContainsKey(route.Revision)) return false;

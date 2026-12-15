@@ -3,11 +3,102 @@ using System.Collections.Immutable;
 using CommonSync.Contracts;
 using Dalamud.Plugin.Services;
 using Lumina.Excel.Sheets;
+using Weave.Core;
 
 namespace Weave.Appearance;
 
 public sealed class GameItemModels(IDataManager data) : IItemModelSource, IModelCharaSource
 {
+    private Task<ILookup<string, (string Name, string Kind, uint Icon)>>? animationNames;
+    internal bool AnimationNamesReady => animationNames?.IsCompletedSuccessfully == true;
+
+    internal IEnumerable<(string Name, string Kind, uint Icon)> FindAnimations(string path)
+    {
+        var extension = Path.GetExtension(path);
+        if (extension is not (".pap" or ".tmb" or ".avfx" or ".scd")) return [];
+        var index = animationNames ??= Task.Run(() => ReadAnimationNames()
+            .ToLookup(entry => entry.Path, entry => (entry.Name, entry.Kind, entry.Icon), StringComparer.Ordinal));
+        if (index.IsFaulted) _ = index.Exception;
+        if (!index.IsCompletedSuccessfully) return [];
+        return index.Result[path].Concat(index.Result[Path.GetFileName(path)]).Distinct();
+    }
+
+    private IEnumerable<(string Path, string Name, string Kind, uint Icon)> ReadAnimationNames()
+    {
+        var dependencies = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var emote in data.GetExcelSheet<Emote>())
+        {
+            if (emote.Name.IsEmpty) continue;
+            var name = emote.Name.ToString();
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Queue<string>();
+            foreach (var reference in emote.ActionTimeline)
+            {
+                if (reference.RowId == 0 || reference.ValueNullable is not { } timeline || timeline.Key.IsEmpty) continue;
+                var key = ResourceRequestRouter.Normalize(timeline.Key.ToString());
+                yield return (Path.GetFileName(key) + ".pap", name, "Emote", emote.Icon);
+                pending.Enqueue("chara/action/" + key + ".tmb");
+            }
+
+            while (pending.TryDequeue(out var path))
+            {
+                if (!visited.Add(path)) continue;
+                yield return (path, name, "Emote", emote.Icon);
+                if (!dependencies.TryGetValue(path, out var references))
+                {
+                    try { references = data.GetFile(path) is { } file ? TimelineDependencies.Read(file.Data) : []; }
+                    catch (IOException) { references = []; }
+                    dependencies.Add(path, references);
+                }
+                foreach (var resource in references)
+                {
+                    var target = ResourceRequestRouter.Normalize(resource);
+                    if (target.EndsWith(".tmb", StringComparison.Ordinal))
+                        pending.Enqueue(target.StartsWith("chara/action/", StringComparison.Ordinal) ? target : "chara/action/" + target);
+                    else
+                        yield return (target.EndsWith(".pap", StringComparison.Ordinal) ? Path.GetFileName(target) : target, name, "Emote", emote.Icon);
+                }
+            }
+        }
+
+        foreach (var action in data.GetExcelSheet<Lumina.Excel.Sheets.Action>())
+        {
+            if (action.Name.IsEmpty) continue;
+            var name = action.Name.ToString();
+            var keys = new[] { action.AnimationStart.ValueNullable?.Name.ValueNullable?.Key.ToString(),
+                action.AnimationEnd.ValueNullable?.Key.ToString(), action.ActionTimelineHit.ValueNullable?.Key.ToString() };
+            foreach (var key in keys.Where(key => !string.IsNullOrEmpty(key)).Distinct(StringComparer.Ordinal))
+            {
+                var path = ResourceRequestRouter.Normalize(key!);
+                yield return ("chara/action/" + path + ".tmb", name, "Action", action.Icon);
+                yield return (Path.GetFileName(path) + ".pap", name, "Action", action.Icon);
+            }
+        }
+    }
+
+    internal readonly record struct EquipmentMatch(uint Id, string Name, byte Slot, byte Variant, uint Icon);
+    private ILookup<EquipmentResource, EquipmentMatch>? equipmentResources;
+
+    internal IEnumerable<EquipmentMatch> FindEquipment(ChangedEquipment change)
+    {
+        equipmentResources ??= ReadEquipmentResources().ToLookup(entry => entry.Resource, entry => entry.Item);
+        var matches = equipmentResources[change.Resource];
+        return change.Variant is { } variant ? matches.Where(item => item.Variant == variant) : matches;
+    }
+
+    private IEnumerable<(EquipmentResource Resource, EquipmentMatch Item)> ReadEquipmentResources()
+    {
+        foreach (var item in data.GetExcelSheet<Item>())
+        {
+            if (item.RowId == 0 || item.Name.IsEmpty || item.ModelMain == 0) continue;
+            var name = item.Name.ToString();
+            for (byte slot = 0; slot < AppearanceModelEncoding.SlotCount; slot++)
+                if (GameEquipmentRows.TryResolve(item.EquipSlotCategory.RowId, item.ModelMain, item.ModelSub, slot, out var model)
+                    && model.Primary != 0)
+                    yield return (EquipmentResource.FromModel(slot, model), new(item.RowId, name, slot, model.Variant, item.Icon));
+        }
+    }
+
     private ImmutableDictionary<uint, byte>? modelTypes;
     private ImmutableDictionary<ushort, ItemModel>? glassesModels;
     public sealed record Choice(ulong Id, string Name, uint Icon = 0, uint? Colour = null);

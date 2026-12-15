@@ -279,7 +279,8 @@ public sealed unsafe partial class NativeAppearanceService(IObjectTable objects,
                 .OfType<AppearanceActor>().ToArray();
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var drain = new AppearanceRestorationDrain(actors, resourcesCleared, idle, NativeCurrent, RestoreStoppedActor,
-                () => pendingRebuildEffects.Count != 0 || screenRebuilds.Values.Any(w => !w.Completion.IsCompleted), exception => log.Error(exception, "Could not finish Weave appearance restoration during unload."), TimeSpan.FromSeconds(60));
+                () => pendingRebuildEffects.Count != 0 || screenRebuilds.Values.Any(w => !w.Completion.IsCompleted),
+                exception => log.Warning(exception, "Could not finish Weave appearance restoration during unload."), NativeResourceService.UnloadVisualTimeout);
             void UpdateStop(IFramework update)
             {
                 if (framework.IsFrameworkUnloading)

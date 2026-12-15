@@ -15,7 +15,11 @@ public sealed class ResourceGenerationTracker
         internal string? Error;
         internal readonly TaskCompletionSource<ResourceGenerationRetirement> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
-    private sealed record Handle(Generation Generation);
+    private sealed class Handle(Generation generation, string? sharedIdentity)
+    {
+        internal readonly HashSet<Generation> Generations = [generation];
+        internal readonly string? SharedIdentity = sharedIdentity;
+    }
     public sealed class Usage : IDisposable
     {
         private readonly ResourceGenerationTracker owner;
@@ -40,7 +44,9 @@ public sealed class ResourceGenerationTracker
         private readonly Generation generation;
         private bool disposed;
         private bool returned;
-        private Acquisition(ResourceGenerationTracker owner, Generation generation) { this.owner = owner; this.generation = generation; }
+        private readonly string? sharedIdentity;
+        private Acquisition(ResourceGenerationTracker owner, Generation generation, string? sharedIdentity)
+        { this.owner = owner; this.generation = generation; this.sharedIdentity = sharedIdentity; }
         public void Observe(nint handle)
         {
             lock (owner.gate)
@@ -50,14 +56,29 @@ public sealed class ResourceGenerationTracker
                 if (handle == 0) return;
                 if (owner.handles.TryGetValue(handle, out var existing))
                 {
-                    if (existing.Generation != generation)
+                    if (existing.Generations.Contains(generation)) return;
+                    if (sharedIdentity is not null && existing.SharedIdentity == sharedIdentity)
                     {
-                        owner.Fault(existing.Generation, "Resource address appeared in multiple generations without destruction.");
+                        if (sharedIdentity.StartsWith("|weave-asset-", StringComparison.Ordinal))
+                        {
+                            var previous = existing.Generations.Single();
+                            if (generation.Revision < previous.Revision) return;
+                            existing.Generations.Remove(previous);
+                            previous.Handles--;
+                            owner.Finish(previous);
+                        }
+                        existing.Generations.Add(generation);
+                        generation.Handles++;
+                    }
+                    else
+                    {
+                        foreach (var member in existing.Generations)
+                            owner.Fault(member, "Resource address appeared in multiple generations without destruction.");
                         owner.Fault(generation, "Resource address appeared in multiple generations without destruction.");
                     }
                     return;
                 }
-                owner.handles[handle] = new(generation); generation.Handles++;
+                owner.handles[handle] = new(generation, sharedIdentity); generation.Handles++;
             }
         }
         public void Dispose()
@@ -70,30 +91,38 @@ public sealed class ResourceGenerationTracker
                 owner.Finish(generation);
             }
         }
-        internal static Acquisition Create(ResourceGenerationTracker owner, long revision)
+        internal static Acquisition Create(ResourceGenerationTracker owner, long revision, string? sharedIdentity)
         {
-            var generation = owner.generations[revision]; generation.Acquisitions++; return new(owner, generation);
+            var generation = owner.generations[revision]; generation.Acquisitions++; return new(owner, generation, sharedIdentity);
         }
     }
     public sealed class Destruction : IDisposable
     {
         private readonly ResourceGenerationTracker owner;
-        private readonly Generation generation;
+        private readonly Handle handle;
         private bool disposed;
         private bool completed;
-        private Destruction(ResourceGenerationTracker owner, Generation generation) { this.owner = owner; this.generation = generation; }
+        private Destruction(ResourceGenerationTracker owner, Handle handle) { this.owner = owner; this.handle = handle; }
         public void Complete() { lock (owner.gate) { ObjectDisposedException.ThrowIf(disposed, this); completed = true; } }
         public void Dispose()
         {
             lock (owner.gate)
             {
                 if (disposed) return; disposed = true;
-                generation.Destructors--;
-                if (!completed) owner.Fault(generation, "Native resource destruction did not finish.");
-                owner.Finish(generation);
+                foreach (var generation in handle.Generations)
+                {
+                    generation.Destructors--;
+                    if (!completed) owner.Fault(generation, "Native resource destruction did not finish.");
+                    owner.Finish(generation);
+                }
             }
         }
-        internal static Destruction Create(ResourceGenerationTracker owner, long revision) => new(owner, owner.generations[revision]);
+        internal static Destruction? Remove(ResourceGenerationTracker owner, nint address)
+        {
+            if (!owner.handles.Remove(address, out var handle)) return null;
+            foreach (var generation in handle.Generations) { generation.Handles--; generation.Destructors++; }
+            return new(owner, handle);
+        }
     }
     private readonly object gate = new();
     private readonly Dictionary<long, Generation> generations = [];
@@ -108,12 +137,12 @@ public sealed class ResourceGenerationTracker
             generations.TryAdd(revision, new(revision));
         }
     }
-    public Acquisition? BeginAcquisition(long revision)
+    public Acquisition? BeginAcquisition(long revision, string? sharedIdentity = null)
     {
         lock (gate)
         {
             if (stopped || !generations.TryGetValue(revision, out var generation) || generation.Retired) return null;
-            return Acquisition.Create(this, revision);
+            return Acquisition.Create(this, revision, sharedIdentity);
         }
     }
     public void RegisterRecovered(long revision)
@@ -131,12 +160,12 @@ public sealed class ResourceGenerationTracker
     }
     public Destruction? BeginDestruction(nint address)
     {
-        lock (gate)
-        {
-            if (!handles.Remove(address, out var handle)) return null;
-            handle.Generation.Handles--; handle.Generation.Destructors++;
-            return Destruction.Create(this, handle.Generation.Revision);
-        }
+        lock (gate) return Destruction.Remove(this, address);
+    }
+
+    public bool IsObserved(nint address)
+    {
+        lock (gate) return handles.ContainsKey(address);
     }
     public Task<ResourceGenerationRetirement> Close(long revision)
     {

@@ -27,6 +27,7 @@ public sealed unsafe partial class NativeAppearanceService
         if (result == 0 && !replayStopping)
         {
             Interlocked.Increment(ref gearsetRevision);
+            if (framework.IsInFrameworkUpdateThread) RefreshLocalAppearance(true);
             if (framework.IsInFrameworkUpdateThread && gearset is >= 0 and < 100 && module != null)
             {
                 var entry = module->GetGearset(gearset);

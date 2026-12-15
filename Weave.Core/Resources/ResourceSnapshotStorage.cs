@@ -22,7 +22,14 @@ public sealed class ResourceSnapshotStorage(string rootDirectory)
                 token.ThrowIfCancellationRequested();
                 var path = ResourceRequestRouter.Normalize(file.GamePath); CanonicalCodec.ValidateResourcePath(path);
                 if (generated.Contains(path)) continue;
-                files.Add(file with { GamePath = path });
+                if (file.Kind == LocalRedirectKind.SourceFile && path.EndsWith(".pap", StringComparison.Ordinal))
+                {
+                    var target = Path.Combine(DirectoryPath(), "pap", path.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Copy(file.Target, target);
+                    files.Add(new(path, file.Kind, target));
+                }
+                else files.Add(file with { GamePath = path });
             }
             foreach (var file in compiled.Files)
             {

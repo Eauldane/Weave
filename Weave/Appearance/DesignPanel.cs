@@ -32,7 +32,7 @@ public sealed partial class AppearancePanel
     private string saveDesignName = "New design";
     private void DrawSaveDesignPopup(bool fromActor = true)
     {
-        ImGui.BeginDisabled(designLoadFailed);
+        ImGui.BeginDisabled(designLoadFailed || fromActor && actor is null);
         if (ImGui.Button(fromActor ? "Save as design..." : "New design")) ImGui.OpenPopup("SaveEditorDesign");
         if (ImGui.BeginPopup("SaveEditorDesign"))
         {
@@ -40,16 +40,23 @@ public sealed partial class AppearancePanel
             ImGui.BeginDisabled(string.IsNullOrWhiteSpace(saveDesignName));
             if (ImGui.Button("Save"))
             {
-                var document = fromActor ? state : DesignDefaults;
-                var saved = new SavedDesign(Guid.NewGuid(), saveDesignName.Trim(), document.Encode()) { ApplyModel = fromActor && applyModel };
-                if (StoreDesigns(designs.Add(saved)))
+                try
                 {
-                    selectedDesign = saved.Id;
-                    designSection = "Equipment";
-                    designSearch = string.Empty;
-                    designFavoritesOnly = false;
-                    ImGui.CloseCurrentPopup();
+                    var document = fromActor
+                        ? (actor is { } target ? appearance.ReadAppearance(target) : null)?.SelectApplyFields(true)
+                            ?? throw new InvalidOperationException("The actor's appearance is unavailable.")
+                        : DesignDefaults;
+                    var saved = new SavedDesign(Guid.NewGuid(), saveDesignName.Trim(), document.Encode()) { ApplyModel = fromActor && applyModel };
+                    if (StoreDesigns(designs.Add(saved)))
+                    {
+                        selectedDesign = saved.Id;
+                        designSection = "Equipment";
+                        designSearch = string.Empty;
+                        designFavoritesOnly = false;
+                        ImGui.CloseCurrentPopup();
+                    }
                 }
+                catch (Exception error) { status = error.Message; }
             }
             ImGui.EndDisabled(); ImGui.EndPopup();
         }
@@ -113,8 +120,10 @@ public sealed partial class AppearancePanel
             if (ImGui.MenuItem("From file...")) dialogs.OpenFileDialog("Import design", ".css,.json,.*", (accepted, file) =>
             { if (accepted) StartAppearanceImport(file); });
             if (ImGui.MenuItem("From clipboard")) StartClipboardImport();
+            if (ImGui.MenuItem("Glamourer presets...")) openGlamourerImport = true;
             ImGui.EndPopup();
         }
+        DrawGlamourerImport();
         ImGui.EndDisabled();
     }
 

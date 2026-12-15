@@ -36,6 +36,7 @@ internal sealed class UserAutomation : IDisposable
     private long nextUpdate;
     private long lastGearsetRevision;
     private string? lastFailure;
+    private bool reloadPending = AppearanceReload.Pending;
 
     internal UserAutomation(ModsPanel mods, AppearancePanel designs, NativeResourceService resources, NativeAppearanceService appearance, IFramework framework, IPluginLog log,
         IDataManager data, string directory)
@@ -68,6 +69,22 @@ internal sealed class UserAutomation : IDisposable
         lastGearsetRevision = gearsetRevision;
         try
         {
+            if (reloadPending)
+            {
+                var restored = appearance.RestoreAfterReload();
+                reloadPending = AppearanceReload.Pending;
+                if (restored is { } reload)
+                {
+                    var (actor, saved) = reload;
+                    if (saved.RuleKey is { } key) applied[actor.Generation] = new(actor, key, saved.RestoreOnExit);
+                    if (!saved.ManualMods.IsEmpty || !saved.AutomaticMods.IsEmpty)
+                        pending = ChangeSettings(actor, current => current with
+                        {
+                            Manual = saved.ManualMods, Automatic = saved.AutomaticMods,
+                        }, cancellation.Token);
+                    return;
+                }
+            }
             var catalog = designs.Designs;
             if (!lastDesigns.Equals(catalog))
             {
@@ -304,6 +321,14 @@ internal sealed class UserAutomation : IDisposable
     public void Dispose()
     {
         framework.Update -= Update; appearance.GearsetEquipped -= OnGearsetEquipped; appearance.ModelRecreated -= OnModelRecreated;
+        try
+        {
+            var generation = appearance.LocalSessionGeneration ?? 0;
+            var rule = applied.GetValueOrDefault(generation);
+            var mods = settings.GetValueOrDefault(generation);
+            appearance.SaveForReload(rule?.Key, rule?.Restore ?? false, mods?.Manual ?? [], mods?.Automatic ?? []);
+        }
+        catch (Exception error) { log.Warning(error, "Could not save your appearance for reload."); }
         cancellation.Cancel(); cancellation.Dispose();
     }
 }

@@ -8,6 +8,7 @@ public interface ICoordinatorApi
 {
     (int Major, int Minor) ApiVersion();
     string Register(string internalName, string manifest);
+    string Status(string token);
     void Unregister(string token);
     ulong ActorGeneration(ushort index);
     void Changed(string token, ushort index, ulong generation, byte[] modules);
@@ -26,9 +27,16 @@ public sealed class ProviderRegistration(ICoordinatorApi coordinator, string int
 
     public void Initialize()
     {
-        if (disposed || Scope is not null || attempted) return;
+        if (disposed) return;
         try
         {
+            if (Scope is { } current)
+            {
+                using var status = JsonDocument.Parse(coordinator.Status(current.Token));
+                if (!IsCurrent(current) || status.RootElement.GetProperty("code").GetString() != "NotRegistered") return;
+                CoordinatorDisposed();
+            }
+            if (disposed || attempted) return;
             var registeringEpoch = epoch;
             var version = coordinator.ApiVersion();
             if (disposed || registeringEpoch != epoch || version.Major != 1 || version.Minor < 0) return;
@@ -37,7 +45,9 @@ public sealed class ProviderRegistration(ICoordinatorApi coordinator, string int
             var root = result.RootElement;
             if (!root.GetProperty("success").GetBoolean())
             {
-                Diagnostic?.Invoke(new InvalidOperationException($"{root.GetProperty("code").GetString()}: {root.GetProperty("detail").GetString()}"), "CommonSync registration was rejected.");
+                var code = root.GetProperty("code").GetString();
+                if (registeringEpoch == epoch && code is "NotLoaded" or "NotInstalled") attempted = false;
+                Diagnostic?.Invoke(new InvalidOperationException($"{code}: {root.GetProperty("detail").GetString()}"), "CommonSync registration was rejected.");
                 return;
             }
             var token = root.GetProperty("token").GetString();

@@ -1,4 +1,5 @@
 using Dalamud.Game.Command;
+using Dalamud.Interface.ImGuiNotification;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -15,6 +16,7 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
     private readonly ICommandManager commands;
     private readonly WindowSystem windows = new("Weave");
     private readonly MainWindow window;
+    private readonly RenderProfilerWindow profiler;
     private readonly NativeResourceService resources;
     private readonly CommonSyncProvider sync;
     private readonly NativeAppearanceService appearance;
@@ -25,7 +27,7 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
     private readonly IChatGui chat;
     private readonly IPluginLog log;
 
-    public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commandManager, IDataManager dataManager, IGameInteropProvider interop, ISigScanner scanner, IFramework framework, IPluginLog log, IObjectTable objects, ICondition conditions, IClientState client, ITargetManager targets, ITextureProvider textures, IGameGui gameGui, IChatGui chat)
+    public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commandManager, IDataManager dataManager, IGameInteropProvider interop, ISigScanner scanner, IFramework framework, IPluginLog log, IObjectTable objects, ICondition conditions, IClientState client, ITargetManager targets, ITextureProvider textures, IGameGui gameGui, IChatGui chat, INotificationManager notifications)
     {
         plugin = pluginInterface; commands = commandManager; this.framework = framework;
         this.objects = objects; this.chat = chat; this.log = log;
@@ -49,7 +51,8 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
         sync = new(pluginInterface, framework, log, resources, window.Mods);
         appearanceSync = new(pluginInterface, framework, log, appearance);
         automation = new(window.Mods, window.Appearance, resources, appearance, framework, log, dataManager, directory);
-        commands.AddHandler("/weave", new CommandInfo(OnCommand) { HelpMessage = "Opens the main window." });
+        profiler = new(framework, resources, log); windows.AddWindow(profiler);
+        commands.AddHandler("/weave", new CommandInfo(OnCommand) { HelpMessage = "Open Weave. Use /weave profiler to toggle the rendering profiler." });
         plugin.UiBuilder.Draw += Draw; plugin.UiBuilder.OpenMainUi += Open; plugin.UiBuilder.OpenConfigUi += Open;
     }
     private void Draw() { window.PollOperations(); windows.Draw(); }
@@ -57,7 +60,12 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
     private void OnCommand(string command, string arguments)
     {
         var args = arguments.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (args.Length == 0 || !args[0].Equals("redraw", StringComparison.OrdinalIgnoreCase)) Open();
+        if (args.Length > 0 && args[0].Equals("profiler", StringComparison.OrdinalIgnoreCase))
+        {
+            if (args.Length == 1) profiler.IsOpen = !profiler.IsOpen;
+            else chat.PrintError("[Weave] Usage: /weave profiler");
+        }
+        else if (args.Length == 0 || !args[0].Equals("redraw", StringComparison.OrdinalIgnoreCase)) Open();
         else if (args.Length == 1) _ = RedrawSelf();
         else if (args.Length == 2 && args[1].Equals("all", StringComparison.OrdinalIgnoreCase)) _ = RedrawAll();
         else chat.PrintError("[Weave] Usage: /weave redraw [all]");

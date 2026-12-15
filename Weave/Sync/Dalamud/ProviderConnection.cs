@@ -13,10 +13,13 @@ public sealed class ProviderConnection : IProviderDispatcher, IDisposable
     {
         public (int Major, int Minor) ApiVersion() => plugin.GetIpcSubscriber<(int, int)>("CommonSync.ApiVersion.V1").InvokeFunc();
         public string Register(string name, string manifest) => plugin.GetIpcSubscriber<string, string, string>("CommonSync.RegisterProvider.V1").InvokeFunc(name, manifest);
+        public string Status(string token) => plugin.GetIpcSubscriber<string, string>("CommonSync.GetProviderStatus.V1").InvokeFunc(token);
         public void Unregister(string token) => plugin.GetIpcSubscriber<string, string>("CommonSync.UnregisterProvider.V1").InvokeFunc(token);
         public ulong ActorGeneration(ushort index) => plugin.GetIpcSubscriber<ushort, ulong>("CommonSync.GetActorGeneration.V1").InvokeFunc(index);
         public void Changed(string token, ushort index, ulong generation, byte[] modules) => plugin.GetIpcSubscriber<string, ushort, ulong, byte[], object>("CommonSync.ProviderChanged.V1").InvokeAction(token, index, generation, modules);
     }
+    private readonly IDalamudPluginInterface plugin;
+    private readonly string internalName;
     private readonly IFramework framework;
     private readonly IPluginLog log;
     private readonly ConcurrentQueue<Action> pending = new();
@@ -29,6 +32,7 @@ public sealed class ProviderConnection : IProviderDispatcher, IDisposable
 
     public ProviderConnection(IDalamudPluginInterface plugin, IFramework framework, IPluginLog log, string name, string prefix, string manifest)
     {
+        this.plugin = plugin; internalName = name;
         this.framework = framework; this.log = log;
         Registration = new(new Coordinator(plugin), name, manifest);
         Registration.Diagnostic += (exception, message) => log.Debug(exception, message);
@@ -42,9 +46,15 @@ public sealed class ProviderConnection : IProviderDispatcher, IDisposable
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (started) return; started = true;
+        plugin.ActivePluginsChanged += OnPluginsChanged;
         coordinatorInitialized.Subscribe(OnInitialized); coordinatorDisposed.Subscribe(OnDisposed);
         void Ready() { Registration.Initialize(); Send(initialized.SendMessage); }
         if (IsFrameworkThread) Ready(); else Post(Ready);
+    }
+    private void OnPluginsChanged(IActivePluginsChangedEventArgs args)
+    {
+        if (args.Kind == PluginListInvalidationKind.Loaded && args.AffectedInternalNames.Contains(internalName))
+            Post(Registration.Initialize);
     }
     private void OnInitialized() { if (IsFrameworkThread) Registration.Initialize(); else Post(Registration.Initialize); }
     private void OnDisposed() { if (IsFrameworkThread) Registration.CoordinatorDisposed(); else Post(Registration.CoordinatorDisposed); }
@@ -71,6 +81,7 @@ public sealed class ProviderConnection : IProviderDispatcher, IDisposable
     public void Dispose()
     {
         if (disposed) return; disposed = true;
+        plugin.ActivePluginsChanged -= OnPluginsChanged;
         coordinatorInitialized.Unsubscribe(OnInitialized); coordinatorDisposed.Unsubscribe(OnDisposed);
         try { Registration.Dispose(); Send(disposedEvent.SendMessage); }
         finally

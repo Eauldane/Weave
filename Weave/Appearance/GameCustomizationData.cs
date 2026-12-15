@@ -3,6 +3,7 @@ using CommonSync.Contracts;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
 using Weave.Appearance.Core;
+using Weave.Core;
 
 namespace Weave.Appearance;
 
@@ -14,6 +15,26 @@ public sealed class GameCustomizationData(ExcelModule excel, Func<string, byte[]
     private byte[]? colours;
     private bool coloursLoaded;
     public string? Error { get; private set; }
+
+    internal uint HairIcon(ChangedCustomization hair)
+    {
+        if (hair.Part != "Hair" || hair.Model > byte.MaxValue || hair.RaceCode % 100 != 1) return 0;
+        var gender = (byte)(hair.RaceCode / 100 % 2 == 0 ? 1 : 0);
+        Span<byte> values = stackalloc byte[HumanCustomizationLayout.FieldCount];
+        values.Clear();
+        values[1] = gender;
+        for (byte clan = 1; clan <= 16; clan++)
+        {
+            var race = (byte)((clan + 1) / 2);
+            if (ChangedCustomization.PlayerRaceCode(race, clan, gender) != hair.RaceCode) continue;
+            values[0] = race;
+            values[4] = clan;
+            if (Get(values, 6).Choices.FirstOrDefault(choice => choice.Value == hair.Model) is { Icon: > 0 } match)
+                return match.Icon;
+        }
+        return 0;
+    }
+
     public ulong NormalizeSelection(byte[] values, bool identity = true)
     {
         ulong changed = 0;

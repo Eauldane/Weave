@@ -25,12 +25,14 @@ public sealed class ActorRedrawTicket
 }
 public sealed class ActorRedrawQueue(IActorRedrawBackend backend, TimeSpan timeout)
 {
-    private sealed class Work(ActorRedrawTicket ticket, long revision, ImmutableArray<ActorResourceActor> actors, TimeSpan queued, CancellationToken token, Func<bool>? continueRequest, Func<IDisposable?>? prepare)
+    private sealed class Work(ActorRedrawTicket ticket, long revision, ImmutableArray<ActorResourceActor> actors, TimeSpan queued,
+        TimeSpan timeout, CancellationToken token, Func<bool>? continueRequest, Func<IDisposable?>? prepare)
     {
         internal readonly ActorRedrawTicket Ticket = ticket;
         internal readonly long Revision = revision;
         internal ImmutableArray<ActorResourceActor> Actors = actors;
         internal readonly TimeSpan Queued = queued;
+        internal readonly TimeSpan Timeout = timeout;
         internal readonly CancellationToken Token = token;
         internal readonly Func<bool>? ContinueRequest = continueRequest;
         internal readonly Func<IDisposable?>? Prepare = prepare;
@@ -45,6 +47,7 @@ public sealed class ActorRedrawQueue(IActorRedrawBackend backend, TimeSpan timeo
     private readonly List<Work> work = [];
     private TaskCompletionSource<ImmutableArray<ActorRedrawResult>>? stopped;
     private Task restorationReady = Task.CompletedTask;
+    private TimeSpan? restorationTimeout;
     private ImmutableArray<(ActorRedrawRestoration Plan, nint Model, long Generation)> restoration = [];
     private readonly List<ActorRedrawTicket> restorationTickets = [];
     private readonly List<ActorRedrawResult> restorationErrors = [];
@@ -60,14 +63,16 @@ public sealed class ActorRedrawQueue(IActorRedrawBackend backend, TimeSpan timeo
         ObjectDisposedException.ThrowIf(stopped is not null, this);
         return EnqueueCore(actor, revision, related, now, token, continueRequest, prepare);
     }
-    private ActorRedrawTicket EnqueueCore(ActorResourceActor actor, long revision, ImmutableArray<ActorResourceActor> related, TimeSpan now, CancellationToken token = default, Func<bool>? continueRequest = null, Func<IDisposable?>? prepare = null)
+    private ActorRedrawTicket EnqueueCore(ActorResourceActor actor, long revision, ImmutableArray<ActorResourceActor> related, TimeSpan now,
+        CancellationToken token = default, Func<bool>? continueRequest = null, Func<IDisposable?>? prepare = null, TimeSpan? workTimeout = null)
     {
         foreach (var previous in work.Where(w => w.Ticket.Actor == actor)) previous.Abort ??= ActorRedrawOutcome.Superseded;
         var ticket = new ActorRedrawTicket(++requestId, actor);
-        work.Add(new(ticket, revision, related.Prepend(actor).Distinct().ToImmutableArray(), now, token, continueRequest, prepare)); return ticket;
+        work.Add(new(ticket, revision, related.Prepend(actor).Distinct().ToImmutableArray(), now, workTimeout ?? timeout,
+            token, continueRequest, prepare)); return ticket;
     }
     public void CancelAll() { foreach (var item in work) item.Abort ??= ActorRedrawOutcome.Cancelled; }
-    public Task<ImmutableArray<ActorRedrawResult>> Stop(IEnumerable<ActorRedrawRestoration> restore, Task ready)
+    public Task<ImmutableArray<ActorRedrawResult>> Stop(IEnumerable<ActorRedrawRestoration> restore, Task ready, TimeSpan? visualTimeout = null)
     {
         if (stopped is not null) return stopped.Task;
         var captured = ImmutableArray.CreateBuilder<(ActorRedrawRestoration, nint, long)>();
@@ -81,7 +86,7 @@ public sealed class ActorRedrawQueue(IActorRedrawBackend backend, TimeSpan timeo
             catch (Exception exception) { restorationErrors.Add(new(0, ActorRedrawOutcome.Failed, 0, exception.Message)); }
         }
         restoration = captured.ToImmutable();
-        restorationReady = ready; restorationPending = true;
+        restorationReady = ready; restorationTimeout = visualTimeout; restorationPending = true;
         stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         CancelAll(); return stopped.Task;
     }
@@ -108,7 +113,7 @@ public sealed class ActorRedrawQueue(IActorRedrawBackend backend, TimeSpan timeo
             {
                 if (item.Token.IsCancellationRequested) item.Abort ??= ActorRedrawOutcome.Cancelled;
                 Continue(item);
-                if (now - item.Queued >= timeout) item.Abort ??= ActorRedrawOutcome.TimedOut;
+                if (now - item.Queued >= item.Timeout) item.Abort ??= ActorRedrawOutcome.TimedOut;
                 var states = ReadStates(item);
                 if (states.Any(p => !p.Key.IsAlive || !p.Value.Current)) item.Abort ??= ActorRedrawOutcome.ActorAbsent;
                 if (states[item.Ticket.Actor].Revision != item.Revision) item.Abort ??= ActorRedrawOutcome.Superseded;
@@ -197,7 +202,7 @@ public sealed class ActorRedrawQueue(IActorRedrawBackend backend, TimeSpan timeo
             }
             var dependents = candidates.SelectMany(candidate => candidate.Plan.Related).ToHashSet();
             foreach (var (plan, revision) in candidates.Where(candidate => !dependents.Contains(candidate.Plan.Actor)))
-                restorationTickets.Add(EnqueueCore(plan.Actor, revision, plan.Related, now));
+                restorationTickets.Add(EnqueueCore(plan.Actor, revision, plan.Related, now, workTimeout: restorationTimeout));
             restoration = [];
         }
         if (work.Count == 0) stopped.TrySetResult(restorationErrors.Concat(restorationTickets.Select(ticket => ticket.Completion.GetAwaiter().GetResult())).ToImmutableArray());

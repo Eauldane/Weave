@@ -55,6 +55,7 @@ public sealed partial class AppearancePanel : IDisposable
         this.textures = textures;
         this.dialogs = dialogs;
         designStore = new(Path.GetDirectoryName(initialPath)!); LoadDesignLibrary();
+        glamourerConfigPath = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(initialPath)))!, "Glamourer");
     }
     public bool Busy => operation is not null;
     public void SelectActor(NativeActor? selected)
@@ -71,15 +72,22 @@ public sealed partial class AppearancePanel : IDisposable
     private string appearanceSection = "Equipment";
     private async Task<Action> PreviewActor(NativeActor target, AppearanceState snapshot, CancellationToken token)
     {
-        status = "Previewing"; await appearance.Preview(target, snapshot, token, applyModel); return () => status = string.Empty;
+        status = "Previewing"; await appearance.Preview(target, snapshot, token, applyModel); return FollowAppliedEquipment;
     }
     private async Task<Action> RevertActor(NativeActor target, CancellationToken token)
     {
-        status = "Reverting"; await appearance.Revert(target, token); return () => status = string.Empty;
+        status = "Reverting"; await appearance.Revert(target, token); return FollowAppliedEquipment;
     }
     private async Task<Action> RebuildActor(NativeActor target, AppearanceState snapshot, CancellationToken token)
     {
-        status = "Applying appearance"; await appearance.Rebuild(target, snapshot, token, applyModel); return () => status = string.Empty;
+        status = "Applying appearance"; await appearance.Rebuild(target, snapshot, token, applyModel); return FollowAppliedEquipment;
+    }
+
+    private void FollowAppliedEquipment()
+    {
+        liveEquipment = state.Get<EquipmentBody>(ModuleId.Equipment);
+        nextEquipmentRead = 0;
+        status = string.Empty;
     }
 
     public Func<NativeActor, byte, bool>? IsGearModded { private get; set; }

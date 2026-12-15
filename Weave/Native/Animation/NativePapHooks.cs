@@ -18,6 +18,7 @@ internal sealed unsafe class NativePapHooks : IDisposable
     private readonly IFramework framework;
     private readonly IPluginLog log;
     private readonly ActorResourceCapture capture;
+    private readonly Action<nint> observeRead;
     private readonly List<IDisposable> wrappers = [];
     private readonly List<Action> enable = [];
     private readonly List<AsmHook> inline = [];
@@ -46,10 +47,10 @@ internal sealed unsafe class NativePapHooks : IDisposable
             try { Invocation.Dispose(); } finally { lock (owner.gate) owner.active--; }
         }
     }
-    internal NativePapHooks(IGameInteropProvider interop, ISigScanner scanner, ResourceRequestRouter router, NativeActorRouting actors, IFramework framework, IPluginLog log, ActorResourceCapture capture)
+    internal NativePapHooks(IGameInteropProvider interop, ISigScanner scanner, ResourceRequestRouter router, NativeActorRouting actors, IFramework framework, IPluginLog log, ActorResourceCapture capture, Action<nint> observeRead)
     {
         this.router = router; this.actors = actors; this.framework = framework; this.log = log; rewrite = RewritePath; resolve = Resolve;
-        this.capture = capture;
+        this.capture = capture; this.observeRead = observeRead;
         try
         {
             using var discovery = new NativePapDiscovery(scanner.Module.FileName);
@@ -71,10 +72,13 @@ internal sealed unsafe class NativePapHooks : IDisposable
     {
         using var scope = router.EnterRequest(path, 0x706170, 4, actors.IsCurrent);
         var route = router.Resolve(path, 0x706170);
-        if (route is null || router.CurrentActor is not { } actor || router.Current is not { } snapshot)
-            return (route, null);
-
-        return (route, handle => capture.Observe(actor, snapshot, path, route, handle, 0, transient: true, document: false));
+        if (route is null) return (null, null);
+        if (router.CurrentActor is not { } actor || router.Current is not { } snapshot) return (route, observeRead);
+        return (route, handle =>
+        {
+            observeRead(handle);
+            capture.Observe(actor, snapshot, path, route, handle, 0, transient: true, document: false);
+        });
     }
     private int RewritePath(byte* path, int length)
     {
@@ -141,11 +145,13 @@ internal sealed unsafe class NativePapHooks : IDisposable
             default: throw new NotSupportedException("Unknown PAP loader.");
         }
     }
+    internal void StopRedirecting() => Volatile.Write(ref stopping, true);
+
     internal bool TryStop()
     {
         lock (gate)
         {
-            Volatile.Write(ref stopping, true);
+            StopRedirecting();
             if (disposed) return true;
             if (active != 0) return false;
             for (var index = inline.Count - 1; index >= 0; index--) inline[index].Dispose();

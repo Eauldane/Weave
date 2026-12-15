@@ -14,4 +14,12 @@ public sealed record AppearanceAutomationState(AppearanceReplayIntent Original, 
         return Manual.Aggregate(initial, (current, edit) => current.Merge(edit.State, edit.Model, edit.ResetDyes));
     }
     public AppearanceAutomationState Edit(AppearanceState patch, bool model, ulong resetDyes = 0) => this with { Manual = Manual.Add(new(patch, model, resetDyes)) };
+    public AppearanceAutomationState FollowGameEquipment(EquipmentSnapshot previous, EquipmentSnapshot current) => this with
+    {
+        Original = Original.FollowGameEquipment(previous, current),
+        Manual = Manual.Select(edit => edit with
+        {
+            State = AppearanceReplayIntent.Empty.Merge(edit.State, edit.Model).FollowGameEquipment(previous, current).State,
+        }).ToImmutableArray(),
+    };
 }

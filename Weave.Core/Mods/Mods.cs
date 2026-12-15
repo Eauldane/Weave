@@ -8,17 +8,19 @@ public sealed record ModData(ImmutableArray<LocalRedirect> Files, ImmutableArray
     public static ModData Empty { get; } = new([], []);
 }
 public sealed record ModOption(Guid Id, string Name, ModData Data, int Priority = 0, SelectionCondition? Condition = null,
-    ushort AttributeMask = 0, bool IsDisable = false);
+    ushort AttributeMask = 0, bool IsDisable = false, string Description = "");
 public enum GroupType { Single, Multi, Combining, Imc }
 public sealed record ModGroup(Guid Id, string Name, GroupType Type, int Priority, ulong DefaultSelection,
     ImmutableArray<ModOption> Options, ImmutableArray<ModData> Combinations,
     SelectionCondition? Condition = null, ImcKey? ImcIdentifier = null, ImcValue ImcDefault = default,
-    bool AllVariants = false, bool OnlyAttributes = false, bool CanDisable = false);
+    bool AllVariants = false, bool OnlyAttributes = false, bool CanDisable = false, string Description = "");
 public sealed record ModDefinition(Guid Id, string Name, ModData Default, ImmutableArray<ModGroup> Groups)
 {
     public IEnumerable<LocalRedirect> ResourceFiles()
-        => Default.Files.Concat(Groups.SelectMany(group =>
-            group.Options.SelectMany(option => option.Data.Files).Concat(group.Combinations.SelectMany(data => data.Files))));
+        => ResourceData().SelectMany(data => data.Files);
+
+    public IEnumerable<ModData> ResourceData()
+        => Groups.SelectMany(group => group.Options.Select(option => option.Data).Concat(group.Combinations)).Prepend(Default);
 }
 public sealed record ModSettings(bool Enabled, int Priority, ImmutableDictionary<Guid, ulong> Selections)
 {

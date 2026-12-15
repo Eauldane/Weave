@@ -16,7 +16,7 @@ public sealed class InlineResourceInvocation(ResourceGenerationTracker lifetimes
     public bool Track(NativeFileRoute route, Action<nint>? acquired = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        var acquisition = lifetimes.BeginAcquisition(route.Revision);
+        var acquisition = lifetimes.BeginAcquisition(route.Revision, route.SharedIdentity);
         if (acquisition is null) return false;
         pending.Add(new(route.RequestPath, NativeResourceHash.Request(route.RequestPath), acquisition, acquired)); return true;
     }

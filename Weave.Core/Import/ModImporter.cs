@@ -17,7 +17,7 @@ public sealed class ModImporter
     {
         defaultRoot = Path.GetFullPath(Path.Combine(libraryDirectory, "mods"));
         StorageDirectory = storageDirectory is null ? defaultRoot : Path.TrimEndingDirectorySeparator(Path.GetFullPath(storageDirectory));
-        this.limits = limits ?? new(); reader = new(this.limits);
+        this.limits = limits ?? new(); reader = new(this.limits, requireAssets: false);
         if (storageDirectory is null) Directory.CreateDirectory(defaultRoot);
     }
 
@@ -106,7 +106,7 @@ public sealed class ModImporter
         var archive = GetArchiveDirectory(reference) ?? throw new InvalidDataException("Mod has no installation folder.");
         RejectLinkedDirectories(reference.Directory, allowMissing: false);
         if (!IsOwnedInstall(archive, reference.Id)) throw new InvalidDataException("Invalid mod folder ownership.");
-        return new PenumbraFolderReader(limits, requireAssets: false).Read(reference.Directory, reference.Id) with { ArchiveDirectory = archive };
+        return reader.Read(reference.Directory, reference.Id) with { ArchiveDirectory = archive };
     }
 
     public ImportedMod InstallFolder(string source, Guid? assignedId = null, IProgress<ImportProgress>? progress = null,
@@ -175,8 +175,7 @@ public sealed class ModImporter
                 }
             }
 
-            var folderReader = new PenumbraFolderReader(limits, requireAssets: false);
-            return FinishImport(folderReader, staging, assignedId ?? packageId, deduplicate, progress, token);
+            return FinishImport(reader, staging, assignedId ?? packageId, deduplicate, progress, token);
         }
         finally
         {
@@ -198,9 +197,11 @@ public sealed class ModImporter
             var expandedBytes = await ExtractAsync(archivePath, staging, password, progress, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report(new("Reading archive", 0, 0, string.Empty));
-            var root = FindModRoot(staging) ?? new TexToolsConverter(limits).Convert(staging, id, Path.GetFileNameWithoutExtension(archivePath),
+            var root = FindModRoot(staging);
+            if (root is not null) return FinishImport(reader, root, id, deduplicate, progress, cancellationToken);
+            var converted = new TexToolsConverter(limits).Convert(staging, id, Path.GetFileNameWithoutExtension(archivePath),
                 limits.MaxExpandedBytes - expandedBytes, progress, cancellationToken);
-            return FinishImport(reader, root, id, deduplicate, progress, cancellationToken);
+            return FinishImport(new PenumbraFolderReader(limits), converted, id, deduplicate, progress, cancellationToken);
         }
         finally
         {

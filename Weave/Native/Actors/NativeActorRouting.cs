@@ -120,14 +120,18 @@ internal sealed unsafe partial class NativeActorRouting : IDisposable
     {
         var actor = ObserveNative((GameObject*)address);
         if (actor is null) actor = ObserveNative(NativeOwnedActorMemory.Owner((GameObject*)address, manager == null ? null : &manager->Objects));
-        return actor is null ? new(router.Active, null) : !IsCurrent(actor) ? new(null, actor) : Select(actor);
+        if (actor is null) return new(router.Active, null);
+        if (!IsCurrent(actor)) return new(null, actor);
+        if (owner.Value is { } current && current.Actor == actor) return current;
+        var model = (nint)((GameObject*)actor.Identity.Address)->DrawObject;
+        return Registry.WithModel(Select(actor), model);
     }
     internal ActorResourceSelection ForModel(nint address)
     {
         var actor = Registry.FindModel(address);
         var inherited = owner.Value;
         return actor is null ? inherited?.Actor is { IsAlive: false } expired ? new(null, expired) : inherited ?? new(router.Active, null)
-            : !IsCurrent(actor) ? new(null, actor) : Select(actor);
+            : !IsCurrent(actor) ? new(null, actor) : Registry.WithModel(Select(actor), address);
     }
     internal IDisposable EnterActor(nint address) => Enter(ForActor(address));
     internal ActorResourceSelection ForIndex(int index)
@@ -147,10 +151,12 @@ internal sealed unsafe partial class NativeActorRouting : IDisposable
     }
     internal long Revision(ActorResourceActor actor) => Registry.Select(actor, router.Active).Snapshot?.Revision ?? 0;
     internal IDisposable EnterModel(nint address) => Enter(ForModel(address));
+    internal IDisposable? EnterCreation()
+        => owner.Value is { } selection ? Enter(new(selection.Snapshot, selection.Actor)) : null;
     internal IDisposable Enter(ActorResourceSelection selection)
     {
         var previous = owner.Value; owner.Value = selection;
-        return new ActorScope(this, previous, router.EnterSnapshot(selection.Snapshot, true, selection.Actor));
+        return new ActorScope(this, previous, router.EnterActor(selection));
     }
     private sealed class ActorScope(NativeActorRouting routing, ActorResourceSelection? previous, IDisposable snapshot) : IDisposable
     {
@@ -161,11 +167,10 @@ internal sealed unsafe partial class NativeActorRouting : IDisposable
     {
         if (model != 0 && owner.Value is { Actor: { } actor } selection && IsCurrent(actor))
         {
-            Registry.CreatedModel(model, actor, selection.Snapshot?.Revision ?? 0);
+            Registry.CreatedModel(model, actor, selection.Snapshot, router.Lifetimes);
         }
     }
     internal ActorModelCreation? Creation(ActorResourceActor actor, nint model) => Registry.Creation(actor, model);
-    internal void Destroyed(nint model) => Registry.ForgetModel(model);
     internal void BindTree(ActorResourceActor actor)
     {
         if (IsCurrent(actor)) NativeActorMemory.BindTree(Registry, actor, (SceneObject*)((GameObject*)actor.Identity.Address)->DrawObject);

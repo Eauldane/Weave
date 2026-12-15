@@ -38,15 +38,18 @@ public sealed class GameImcDefaults(Func<string, byte[]?> readFile) : IImcDefaul
     private byte[] Read(ImcKey key)
     {
         var path = GamePath(key);
-        if (files.TryGetValue(path, out var existing)) return existing;
-        var bytes = readFile(path) ?? throw new FileNotFoundException("Stock IMC file not found.", path);
-        if (bytes.Length < 4) throw new InvalidDataException($"Truncated stock IMC: {path}");
-        var count = BinaryPrimitives.ReadUInt16LittleEndian(bytes);
-        var mask = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(2));
-        var parts = BitOperations.PopCount(mask);
-        if (parts == 0 || bytes.Length < 4 + (count + 1) * parts * 6)
-            throw new InvalidDataException($"Truncated stock IMC entries: {path}");
-        files.Add(path, bytes);
-        return bytes;
+        lock (files)
+        {
+            if (files.TryGetValue(path, out var existing)) return existing;
+            var bytes = readFile(path) ?? throw new FileNotFoundException("Stock IMC file not found.", path);
+            if (bytes.Length < 4) throw new InvalidDataException($"Truncated stock IMC: {path}");
+            var count = BinaryPrimitives.ReadUInt16LittleEndian(bytes);
+            var mask = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(2));
+            var parts = BitOperations.PopCount(mask);
+            if (parts == 0 || bytes.Length < 4 + (count + 1) * parts * 6)
+                throw new InvalidDataException($"Truncated stock IMC entries: {path}");
+            files.Add(path, bytes);
+            return bytes;
+        }
     }
 }

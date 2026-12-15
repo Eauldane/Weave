@@ -26,6 +26,23 @@ public sealed record EquipmentPlan(ImmutableArray<EquipmentChange> Changes, Immu
     public const int WeaponVariantShift = 32;
     public const int ArmorStainShift = 24;
     public const int WeaponStainShift = 48;
+    public static ImmutableArray<EquipmentChange> ClothingRepairs(EquipmentBody selection, EquipmentSnapshot desired, EquipmentSnapshot drawn, bool retried)
+    {
+        ImmutableArray<EquipmentChange>.Builder? changes = null;
+        foreach (var slot in selection.Slots)
+        {
+            if (!slot.ApplyItem || slot.Slot is < 3 or > 6) continue;
+            var before = drawn.Slots[slot.Slot];
+            var expected = desired.Slots[slot.Slot];
+            if (((before ^ expected) & ArmorItemMask) == 0 || (ushort)before == 0 && (ushort)expected == 0) continue;
+            if (retried)
+                throw new InvalidOperationException($"Equipment slot {slot.Slot} still differs after retry. Requested {expected & ArmorItemMask:X6}, drew {before & ArmorItemMask:X6}.");
+            var mask = ArmorItemMask | (slot.ApplyStains ? ArmorStainMask : 0);
+            (changes ??= ImmutableArray.CreateBuilder<EquipmentChange>()).Add(new(slot.Slot, false, before, expected, mask));
+        }
+        return changes?.ToImmutable() ?? [];
+    }
+
     public static ulong ItemBits(ItemModel item, bool weapon) => (ulong)item.Primary | (weapon ? (ulong)item.Secondary << 16 : 0)
         | (ulong)item.Variant << (weapon ? WeaponVariantShift : ArmorVariantShift);
     public static ImmutableArray<EquipmentChange> RestoreBonus(ImmutableArray<ulong> current, ImmutableArray<ulong> desired, IEnumerable<BonusSlot>? selected = null,

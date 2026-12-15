@@ -5,7 +5,7 @@ using SceneObject = FFXIVClientStructs.FFXIV.Client.Graphics.Scene.Object;
 
 namespace Weave;
 
-internal sealed unsafe class NativeLoadedActorResources(ResourceRequestRouter router)
+internal sealed unsafe class NativeLoadedActorResources(ResourceRequestRouter router, NativeFileSnapshot snapshot)
 {
     private readonly HashSet<nint> seenHandles = [];
     private readonly List<LoadedResourceRoute> loaded = [];
@@ -119,7 +119,7 @@ internal sealed unsafe class NativeLoadedActorResources(ResourceRequestRouter ro
     private bool Add(ResourceHandle* handle)
     {
         if (handle == null || !seenHandles.Add((nint)handle)) return false;
-        if (router.TryRead(NativeResourceName.Read(handle), out var route)) loaded.Add(new((nint)handle, route));
+        if (router.TryRead(NativeResourceName.Read(handle), out var route, snapshot)) loaded.Add(new((nint)handle, route));
         return true;
     }
 }

@@ -19,7 +19,7 @@ public sealed partial class Plugin
         await framework.RunOnFrameworkThread(() =>
         {
             plugin.UiBuilder.Draw -= Draw; plugin.UiBuilder.OpenMainUi -= Open; plugin.UiBuilder.OpenConfigUi -= Open;
-            commands.RemoveHandler("/weave"); automation.Dispose(); windows.RemoveAllWindows(); window.Dispose(); appearanceSync.Dispose(); sync.Dispose();
+            commands.RemoveHandler("/weave"); automation.Dispose(); profiler.Dispose(); windows.RemoveAllWindows(); window.Dispose(); appearanceSync.Dispose(); sync.Dispose();
             appearance.Dispose(resources.AssignmentsCleared); resources.Dispose(appearance.Stopped);
         }).ConfigureAwait(false);
         var stopped = Task.WhenAll(appearance.Stopped, resources.Stopped);

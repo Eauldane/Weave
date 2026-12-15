@@ -68,7 +68,7 @@ public sealed partial class NativeAppearanceService
             if (idleWait >= 1000)
                 log.Warning("CommonSync appearance request {Request} waited {ElapsedMs} ms for actor slot {Slot} to finish its previous mutation.", apply.RequestId, idleWait, actor.Index);
             var receipt = await framework.RunOnFrameworkThread(() => SubmitAppearanceChange(actor, generation, lease, state, currentGeneration, cancellation.Token));
-            var result = await receipt.Completion.WaitAsync(TimeSpan.FromSeconds(60), cancellation.Token);
+            var result = await receipt.Completion.WaitAsync(cancellation.Token);
             return await framework.RunOnFrameworkThread(() =>
             {
                 CheckAppearanceTarget(actor, generation, currentGeneration, cancellation.Token);
@@ -174,7 +174,7 @@ public sealed partial class NativeAppearanceService
                 var restore = await framework.RunOnFrameworkThread(() => RestoreAppearanceLease(lease));
                 if (restore.Receipt is not null)
                 {
-                    var result = await restore.Receipt.Completion.WaitAsync(TimeSpan.FromSeconds(60));
+                    var result = await restore.Receipt.Completion;
                     if (result.Outcome != ApplyOutcome.Applied && await framework.RunOnFrameworkThread(() => NativeCurrent(lease.Actor)))
                         return AppearanceResult(0, result.Outcome, result.Code, result.Detail);
                 }
@@ -202,7 +202,7 @@ public sealed partial class NativeAppearanceService
         var effective = parent is not null && (parent.Value.Lease is not null || !local.HasSelections) ? parent.Value.Intent : local;
         var sources = items.Freeze(effective.State);
         var baseline = LeaseBaseline(actor, sources); var desired = effective.Plan(baseline, sources, sources);
-        var receipt = replayCompletions.Begin(lease.Actor);
+        var receipt = replayCompletions.Begin(lease.Actor, restoring: true);
         try
         {
             var selection = Retain(actor, new(effective, sources) { Receipt = receipt, RestoreVisibility = true, OwnRestoration = replay.Parent(lease.Actor) is not null });

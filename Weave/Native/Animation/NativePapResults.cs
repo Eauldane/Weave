@@ -9,8 +9,7 @@ internal static unsafe class NativePapResults
     {
         if (handle == 0) { invocation.ObserveNull(); return; }
         var resource = (ResourceHandle*)handle;
-        if (resource->FileType == 0x706170 && !invocation.Observe(NativeResourceName.Read(resource), handle))
-            invocation.Observe(resource->Id, handle);
+        if (resource->FileType == 0x706170) invocation.Observe(resource->Id, handle);
     }
     internal static void ObserveVector(InlineResourceInvocation invocation, nint vector)
     {

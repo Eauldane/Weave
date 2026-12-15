@@ -15,7 +15,7 @@ public sealed partial class ModsPanel
     private Guid? editingMod;
     private string modFolderEdit = string.Empty, modTagsEdit = string.Empty, modSortNameEdit = string.Empty;
 
-    private void DrawModBrowser(ModCollection collection)
+    private void DrawModBrowser(ModCollection collection, Func<ChangedObject, CancellationToken, Task>? applyChangedItem)
     {
         if (!ImGui.BeginTable("ModBrowser", 2, ImGuiTableFlags.Resizable | ImGuiTableFlags.BordersInnerV,
                 new(0, Math.Max(120, ImGui.GetContentRegionAvail().Y - ImGui.GetFrameHeightWithSpacing() - 5)))) return;
@@ -113,7 +113,7 @@ public sealed partial class ModsPanel
         DrawEditFolderPopup();
         ImGui.TableNextColumn();
         if (ImGui.BeginChild("ModOptions", new(0, 0)) && selectedMod is { } id)
-            DrawModOptions(collection, library.Mods.Single(reference => reference.Id == id));
+            DrawModOptions(collection, library.Mods.Single(reference => reference.Id == id), applyChangedItem);
         ImGui.EndChild(); ImGui.EndTable();
         DrawRemoveModPopup();
     }
@@ -127,7 +127,7 @@ public sealed partial class ModsPanel
     }
 
     private bool focusModOptions;
-    private void DrawModOptions(ModCollection collection, ModReference reference)
+    private void DrawModOptions(ModCollection collection, ModReference reference, Func<ChangedObject, CancellationToken, Task>? applyChangedItem)
     {
         ImGui.PushID(reference.Id.ToString());
         var mod = loaded.GetValueOrDefault(reference.Id);
@@ -145,6 +145,11 @@ public sealed partial class ModsPanel
             }
             if (importer.GetArchiveDirectory(reference) is not null && ImGui.BeginTabItem("Edit"))
             { DrawModAuthoring(reference); ImGui.EndTabItem(); }
+            if (mod is not null && ImGui.BeginTabItem("Changed Items"))
+            {
+                DrawModChangedItems(mod.Definition, applyChangedItem);
+                ImGui.EndTabItem();
+            }
             if (ImGui.BeginTabItem("Conflicts")) { DrawCollectionConflicts(collection, reference.Id); ImGui.EndTabItem(); }
             if (ImGui.BeginTabItem("Information"))
             {

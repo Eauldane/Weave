@@ -121,20 +121,17 @@ public sealed partial class AppearancePanel
         };
         var editable = WithDesignEditorDefaults(draft.State, module);
         var before = editable;
-        if (module != ModuleId.Equipment)
+        DrawApplySelection(ref editable, module);
+        if (module == ModuleId.Customization)
         {
-            DrawApplySelection(ref editable, module);
-            if (module == ModuleId.Customization)
+            ImGui.SameLine();
+            if (ImGui.Checkbox("Apply model", ref draft.ApplyModel))
             {
-                ImGui.SameLine();
-                if (ImGui.Checkbox("Apply model", ref draft.ApplyModel))
-                {
-                    if (draft.ApplyModel) draft.State = editable;
-                    draft.Changed = true;
-                }
+                if (draft.ApplyModel) draft.State = editable;
+                draft.Changed = true;
             }
-            ImGui.Separator();
         }
+        ImGui.Separator();
         DrawAppearanceSection(designSection, ref editable, liveTarget: null, design: true);
         if (ReferenceEquals(before, editable)) return;
         draft.State = editable;

@@ -90,4 +90,42 @@ public sealed record AppearanceReplayIntent(AppearanceState State, bool OwnModel
             state = state.With(customization with { ModelId = current.ModelId });
         return AppearanceRebuildPlan.Create(state, current, items, models);
     }
+
+    public AppearanceReplayIntent FollowGameEquipment(EquipmentSnapshot previous, EquipmentSnapshot current)
+    {
+        var equipment = State.Get<EquipmentBody>(ModuleId.Equipment);
+        if (equipment?.NonhumanEquipment is not null) return this;
+        ulong materials = 0;
+        var changed = false;
+        var changes = new byte[AppearanceModelEncoding.SlotCount];
+        for (byte slot = 0; slot < changes.Length; slot++)
+        {
+            var before = previous.Slots[slot]; var after = current.Slots[slot];
+            var weapon = slot < AppearanceModelEncoding.WeaponCount;
+            var itemMask = weapon ? EquipmentPlan.WeaponItemMask : EquipmentPlan.ArmorItemMask;
+            var stainMask = weapon ? EquipmentPlan.WeaponStainMask : EquipmentPlan.ArmorStainMask;
+            changes[slot] = (byte)(((before ^ after) & itemMask) != 0 ? 11 : ((before ^ after) & stainMask) != 0 ? 2 : 0);
+            if (changes[slot] != 0) materials |= slot switch { 0 => 1UL << 32, 1 => 1UL << 40, _ => 1UL << (slot - 2) };
+        }
+        for (var slot = 0; slot < AppearanceModelEncoding.BonusCount; slot++)
+            if (previous.Bonus[slot] != current.Bonus[slot]) materials |= 1UL << (16 + slot);
+        var slots = (equipment?.Slots ?? []).Select(slot =>
+        {
+            changed |= (slot.Flags & changes[slot.Slot]) != 0;
+            return slot with { Flags = (byte)(slot.Flags & ~changes[slot.Slot]) };
+        }).Where(slot => (slot.Flags & 11) != 0).ToImmutableArray();
+        var bonus = (equipment?.Bonus ?? []).Where(slot =>
+        {
+            if (previous.Bonus[slot.Slot] == current.Bonus[slot.Slot]) return true;
+            changed = true; materials |= 1UL << (16 + slot.Slot); return false;
+        }).ToImmutableArray();
+        var state = equipment is null ? State : State.With(equipment with { Slots = slots, Bonus = bonus });
+        if (state.Get<MaterialsBody>(ModuleId.Materials) is { } rows)
+        {
+            var retained = rows.Rows.Where(row => (DesignPolicies.Slot(row) & materials) == 0).ToImmutableArray();
+            changed |= retained.Length != rows.Rows.Length;
+            state = state.With(new MaterialsBody(retained));
+        }
+        return changed ? this with { State = state } : this;
+    }
 }

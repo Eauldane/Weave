@@ -5,6 +5,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Windowing;
 using Dalamud.Interface.ImGuiFileDialog;
+using Dalamud.Plugin.Services;
 using ElezenTools.UI;
 using Weave.Core;
 using Weave.Core.Import;
@@ -24,6 +25,8 @@ public sealed partial class ModsPanel : IDisposable
     private readonly NativeResourceService resources;
     private readonly FileDialogManager dialogs;
     private readonly GameItemModels items;
+    private readonly GameCustomizationData customization;
+    private readonly ITextureProvider textures;
     private LibraryState? savedState;
     private ImmutableDictionary<Guid, ImportedMod> publishedMods = ImmutableDictionary<Guid, ImportedMod>.Empty;
     public LibraryState? SavedState => Volatile.Read(ref savedState);
@@ -64,15 +67,16 @@ public sealed partial class ModsPanel : IDisposable
     private Task<Action>? operation;
     private CancellationTokenSource cancellation = new();
     private string? requestedSection;
-    private string advancedSection = "Resolved files";
+    private string advancedSection = "Metadata";
     public string? ConsumeSectionRequest() { var requested = requestedSection; requestedSection = null; return requested; }
 
-    public ModsPanel(string directory, IImcDefaults defaults, NativeResourceService resources, FileDialogManager dialogs, GameItemModels items)
+    public ModsPanel(string directory, IImcDefaults defaults, NativeResourceService resources, FileDialogManager dialogs, GameItemModels items,
+        GameCustomizationData customization, ITextureProvider textures)
     {
         libraryDirectory = directory;
         store = new(directory); importer = new(directory); this.defaults = defaults; this.resources = resources;
         penumbraConfigPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(directory))!, "Penumbra");
-        this.dialogs = dialogs; this.items = items;
+        this.dialogs = dialogs; this.items = items; this.customization = customization; this.textures = textures;
         filePath = Path.Combine(directory, "resources.css");
         LoadLibrary();
     }
@@ -84,7 +88,8 @@ public sealed partial class ModsPanel : IDisposable
         ProcessPendingModUninstalls();
     }
 
-    public void Draw(string section = "Mods", Action? characterPicker = null)
+    internal void Draw(string section = "Mods", Action? characterPicker = null,
+        Func<ChangedObject, CancellationToken, Task>? applyChangedItem = null)
     {
         if (Busy && ImGui.Button("Cancel")) cancellation.Cancel();
         ImGui.BeginDisabled(Busy || loadFailed);
@@ -104,7 +109,17 @@ public sealed partial class ModsPanel : IDisposable
                     ImGui.EndCombo();
                 }
                 ImGui.SameLine(); if (ImGui.Button("Manage")) requestedSection = "Collections";
-                if (section == "Mods") DrawMods(Current);
+                if (section == "Mods") DrawMods(Current, applyChangedItem);
+                else if (section == "Changes")
+                {
+                    if (dirty && (SavedState is not { } saved || (saved with { SelectedCollection = library.SelectedCollection }) != library))
+                    {
+                        ImGui.SameLine();
+                        ImGui.AlignTextToFramePadding();
+                        ImGui.TextDisabled("Draft");
+                    }
+                    DrawChanges(Current, applyChangedItem);
+                }
                 else DrawAdvanced();
             }
         }
@@ -141,7 +156,7 @@ public sealed partial class ModsPanel : IDisposable
         ImGui.TableSetupColumn("Sections", ImGuiTableColumnFlags.WidthFixed, 170);
         ImGui.TableSetupColumn("Editor", ImGuiTableColumnFlags.WidthStretch);
         ImGui.TableNextRow(); ImGui.TableNextColumn();
-        foreach (var name in new[] { "Resolved files", "Metadata", "Local overrides", "Conflicts", "Import / export" })
+        foreach (var name in new[] { "Metadata", "Local overrides", "Conflicts", "Import / export" })
             if (ImGui.Selectable(name, advancedSection == name)) advancedSection = name;
         ImGui.TableNextColumn();
         if (ImGui.BeginChild("AdvancedEditor", new(0, 0)))
@@ -149,7 +164,6 @@ public sealed partial class ModsPanel : IDisposable
             ImGui.TextUnformatted(advancedSection); ImGui.Separator();
             switch (advancedSection)
             {
-                case "Resolved files": DrawResolved(Current); break;
                 case "Metadata": DrawMetadata(Current); break;
                 case "Local overrides": DrawResources(Current); break;
                 case "Conflicts": DrawCollectionConflicts(Current); break;

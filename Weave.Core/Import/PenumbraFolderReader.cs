@@ -108,7 +108,8 @@ public sealed class PenumbraFolderReader(ImportLimits? limits = null, bool requi
             if (attribute > 1023) throw new InvalidDataException("IMC attributes exceed ten bits.");
             options.Add(new(Id(option, id, "option:" + options.Count), ModJson.Text(option, "Name"),
                 type is GroupType.Single or GroupType.Multi ? ReadData(option, root, missing) : ModData.Empty,
-                ModJson.Int(option, "Priority"), Condition(ModJson.Get(option, "Condition")), attribute, ModJson.Bool(option, "IsDisableSubMod")));
+                ModJson.Int(option, "Priority"), Condition(ModJson.Get(option, "Condition")), attribute, ModJson.Bool(option, "IsDisableSubMod"),
+                ModJson.Text(option, "Description")));
         }
         var combinations = type == GroupType.Combining ? ModJson.Array(ModJson.Get(obj, "Containers")).Select(c => ReadData(c, root, missing)).ToImmutableArray() : [];
         if (type == GroupType.Combining && (options.Count > 8 || combinations.Length != 1 << options.Count))
@@ -118,7 +119,8 @@ public sealed class PenumbraFolderReader(ImportLimits? limits = null, bool requi
         var entry = type == GroupType.Imc ? PenumbraMetadataJson.ReadImcValue(ModJson.Get(obj, "DefaultEntry")) : default;
         if (type == GroupType.Imc && entry.MaterialId == 0) throw new InvalidDataException("An IMC option group requires a material entry.");
         return new(id, ModJson.Text(obj, "Name"), type, ModJson.Int(obj, "Priority"), ModJson.UInt(obj, "DefaultSettings"), options.ToImmutable(), combinations,
-            Condition(ModJson.Get(obj, "Condition")), identifier, entry, ModJson.Bool(obj, "AllVariants"), ModJson.Bool(obj, "OnlyAttributes"), options.Any(o => o.IsDisable));
+            Condition(ModJson.Get(obj, "Condition")), identifier, entry, ModJson.Bool(obj, "AllVariants"), ModJson.Bool(obj, "OnlyAttributes"), options.Any(o => o.IsDisable),
+            ModJson.Text(obj, "Description"));
     }
 
     private static SelectionCondition? Condition(JsonElement value)

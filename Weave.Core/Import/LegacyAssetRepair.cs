@@ -84,7 +84,9 @@ public static class LegacyAssetRepair
         var modelHeader = checked(runtimeStart + 8 + U32(strings, 4));
         if (modelHeader > runtimeEnd - 23) throw new InvalidDataException("Invalid model string table.");
         stream.Position = modelHeader + 22; var innerCount = stream.ReadByte(); var present = 0;
-        for (var i = 0; i < 3; i++)
+        var outerCount = header[64];
+        var declared = Math.Min(outerCount is > 0 and <= 3 ? (int)outerCount : 3, innerCount is > 0 and <= 3 ? innerCount : 3);
+        for (var i = 0; i < declared; i++)
         {
             var vertexSize = U32(header, 40 + i * 4); var indexSize = U32(header, 52 + i * 4);
             if (vertexSize == 0 && indexSize == 0) break;
@@ -93,13 +95,9 @@ public static class LegacyAssetRepair
                 throw new InvalidDataException("Invalid model geometry region.");
             present++;
         }
-        if (present == 0) return false;
-        var outerCount = header[64];
-        if (outerCount == innerCount && outerCount > 0 && outerCount <= present) return false;
-        var count = Math.Min(present, outerCount is > 0 and <= 3 ? outerCount : present);
-        count = Math.Min(count, innerCount is > 0 and <= 3 ? innerCount : present);
-        stream.Position = 64; stream.WriteByte((byte)count);
-        stream.Position = modelHeader + 22; stream.WriteByte((byte)count); return true;
+        if (present == 0 || outerCount == present && innerCount == present) return false;
+        stream.Position = 64; stream.WriteByte((byte)present);
+        stream.Position = modelHeader + 22; stream.WriteByte((byte)present); return true;
     }
 
     private static void RequireStream(Stream stream)
