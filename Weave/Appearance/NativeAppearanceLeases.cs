@@ -53,34 +53,47 @@ public sealed partial class NativeAppearanceService
             var result = AppearanceFailure(0, error); return new(0, CaptureOutcome.Unavailable, null, result.Issues);
         }
     }
-    public async Task<ApplyResult> ApplyTemporaryAppearance(NativeActor actor, ulong generation, string owner, LocalApply apply, Func<ulong> currentGeneration, CancellationToken token)
+    public async Task<ApplyResult> ApplyTemporaryAppearance(NativeActor actor, ulong generation, string owner, LocalApply apply, Func<ulong> currentGeneration, CancellationToken token, Guid registration)
     {
-        AppearanceLease? lease = null;
         try
         {
             var document = ProviderDomainDocument.Decode(apply.Document, [ModuleId.Customization, ModuleId.Equipment, ModuleId.Visibility, ModuleId.Parameters, ModuleId.Materials]);
             var source = document.Actors[0]; var state = new AppearanceState(source.Role, source.Modules.ToImmutableDictionary(m => m.Id));
-            lease = await framework.RunOnFrameworkThread(() => BeginAppearanceChange(actor, generation, owner, state, currentGeneration, token));
+            var lifetime = await framework.RunOnFrameworkThread(() => Lifetime(actor));
+            using var change = await SyncActorOperations.Enter(lifetime, token);
+            return await ApplyAppearanceState(actor, generation, owner, state, currentGeneration, token, registration, apply.RequestId);
+        }
+        catch (OperationCanceledException) { return AppearanceResult(apply.RequestId, ApplyOutcome.Cancelled); }
+        catch (Exception exception) { return AppearanceFailure(apply.RequestId, exception); }
+    }
+    private async Task<ApplyResult> ApplyAppearanceState(NativeActor actor, ulong generation, string owner, AppearanceState state,
+        Func<ulong> currentGeneration, CancellationToken token, Guid registration, ulong request)
+    {
+        AppearanceLease? lease = null;
+        try
+        {
+            lease = await framework.RunOnFrameworkThread(() => BeginAppearanceChange(actor, generation, owner, state, currentGeneration, token, registration));
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, lease.Token);
             var idleStarted = Environment.TickCount64;
-            await appearanceLeases.Gate(lease.Actor).Idle.WaitAsync(cancellation.Token);
+            var idle = await framework.RunOnFrameworkThread<Task>(() => appearanceLeases.Gate(lease.Actor).Idle);
+            await idle.WaitAsync(cancellation.Token);
             var idleWait = Environment.TickCount64 - idleStarted;
             if (idleWait >= 1000)
-                log.Warning("CommonSync appearance request {Request} waited {ElapsedMs} ms for actor slot {Slot} to finish its previous mutation.", apply.RequestId, idleWait, actor.Index);
+                log.Warning("CommonSync appearance request {Request} waited {ElapsedMs} ms for actor slot {Slot} to finish its previous mutation.", request, idleWait, actor.Index);
             var receipt = await framework.RunOnFrameworkThread(() => SubmitAppearanceChange(actor, generation, lease, state, currentGeneration, cancellation.Token));
             var result = await receipt.Completion.WaitAsync(cancellation.Token);
             return await framework.RunOnFrameworkThread(() =>
             {
                 CheckAppearanceTarget(actor, generation, currentGeneration, cancellation.Token);
-                if (result.Outcome != ApplyOutcome.Applied) return AppearanceResult(apply.RequestId, result.Outcome, result.Code, result.Detail);
+                if (result.Outcome != ApplyOutcome.Applied) return AppearanceResult(request, result.Outcome, result.Code, result.Detail);
                 if (!lease.IsActive || receipt.AppliedModel is not { } model || !replay.IsCurrent(model))
-                    return AppearanceResult(apply.RequestId, ApplyOutcome.Retryable, IssueCode.CompletionUnobservable, "Appearance model changed before completion.");
-                return AppearanceResult(apply.RequestId, result.Outcome, result.Code, result.Detail);
+                    return AppearanceResult(request, ApplyOutcome.Retryable, IssueCode.CompletionUnobservable, "Appearance model changed before completion.");
+                return AppearanceResult(request, result.Outcome, result.Code, result.Detail);
             });
         }
-        catch (OperationCanceledException) { return AppearanceResult(apply.RequestId, ApplyOutcome.Cancelled); }
-        catch (TimeoutException) { return AppearanceResult(apply.RequestId, ApplyOutcome.Retryable, IssueCode.CompletionUnobservable, "Appearance replay timed out."); }
-        catch (Exception exception) { return AppearanceFailure(apply.RequestId, exception); }
+        catch (OperationCanceledException) { return AppearanceResult(request, ApplyOutcome.Cancelled); }
+        catch (TimeoutException) { return AppearanceResult(request, ApplyOutcome.Retryable, IssueCode.CompletionUnobservable, "Appearance replay timed out."); }
+        catch (Exception exception) { return AppearanceFailure(request, exception); }
         finally
         {
             if (lease is not null) await framework.RunOnFrameworkThread(() => EndAppearanceChange(lease));
@@ -102,11 +115,11 @@ public sealed partial class NativeAppearanceService
         catch (Exception exception) { log.Error(exception, "Could not release Weave body resources."); }
     }
 
-    private unsafe AppearanceLease BeginAppearanceChange(NativeActor actor, ulong generation, string owner, AppearanceState state, Func<ulong> currentGeneration, CancellationToken token)
+    private unsafe AppearanceLease BeginAppearanceChange(NativeActor actor, ulong generation, string owner, AppearanceState state, Func<ulong> currentGeneration, CancellationToken token, Guid registration)
     {
         CheckAppearanceTarget(actor, generation, currentGeneration, token); CheckRebuildActor(actor);
         if (state.Role >= 256 && (!clientState.IsGPosing || actor.Index is < 201 or >= 243)) throw new NotSupportedException("Session actor is unavailable.");
-        var proposal = appearanceLeases.Propose(owner, Lifetime(actor), generation, state);
+        var proposal = appearanceLeases.Propose(owner, Lifetime(actor), generation, state, registration);
         var sources = items.Freeze(proposal.Effective.State);
         proposal.Effective.Plan(LeaseBaseline(actor, sources), sources, sources);
         var lease = appearanceLeases.BeginChange(proposal); appearanceGenerations[lease] = currentGeneration;
@@ -116,7 +129,7 @@ public sealed partial class NativeAppearanceService
     private unsafe AppearanceReplayReceipt SubmitAppearanceChange(NativeActor actor, ulong generation, AppearanceLease lease, AppearanceState state, Func<ulong> currentGeneration, CancellationToken token)
     {
         CheckAppearanceTarget(actor, generation, currentGeneration, token); CheckRebuildActor(actor);
-        var proposal = appearanceLeases.Propose(lease.Owner, lease.Actor, generation, state);
+        var proposal = appearanceLeases.Propose(lease.Owner, lease.Actor, generation, state, lease.Registration);
         var sources = items.Freeze(proposal.Effective.State); var baseline = LeaseBaseline(actor, sources);
         var desired = proposal.Effective.Plan(baseline, sources, sources);
         var character = Character(actor); var original = character->DrawObject == null ? baseline : CaptureFrame(actor, character, Model(character));
@@ -162,13 +175,36 @@ public sealed partial class NativeAppearanceService
     {
         try
         {
+            var lifetime = await framework.RunOnFrameworkThread(() => appearanceLeases.Find(owner)?.Actor);
+            using var change = lifetime is null ? null : await SyncActorOperations.Enter(lifetime, CancellationToken.None);
             var lease = await framework.RunOnFrameworkThread(() =>
             {
-                CheckAppearanceFramework(); var found = appearanceLeases.BeginRelease(owner);
-                if (found is not null) replay.Select(found.Actor)?.Value.Receipt?.Cancel(); return found;
+                CheckAppearanceFramework();
+                var found = appearanceLeases.BeginRelease(owner);
+                if (found is null || found.Retired) return null;
+                if (appearanceLeases.Temporary(found.Actor) != found)
+                {
+                    RetireAppearanceLease(found);
+                    return null;
+                }
+                replay.Select(found.Actor)?.Value.Receipt?.Cancel();
+                return found;
             });
-            if (lease is null || lease.Retired) return AppearanceResult(0, ApplyOutcome.Released);
-            await appearanceLeases.Gate(lease.Actor).Idle;
+            if (lease is null) return AppearanceResult(0, ApplyOutcome.Released);
+            var idle = await framework.RunOnFrameworkThread<Task>(() => appearanceLeases.Gate(lease.Actor).Idle);
+            await idle;
+            var previous = await framework.RunOnFrameworkThread(() =>
+                NativeCurrent(lease.Actor) ? appearanceLeases.Previous(lease, other =>
+                    appearanceGenerations.TryGetValue(other, out var current) && current() == other.CoordinatorGeneration) : null);
+            if (previous != null)
+            {
+                var current = await framework.RunOnFrameworkThread(() => appearanceGenerations[previous]);
+                var result = await ApplyAppearanceState(ActorHandle(previous.Actor), previous.CoordinatorGeneration,
+                    previous.Owner, previous.Desired!, current, CancellationToken.None, previous.Registration, 0);
+                if (result.Outcome != ApplyOutcome.Applied) return result;
+                await framework.RunOnFrameworkThread(() => RetireAppearanceLease(lease));
+                return AppearanceResult(0, ApplyOutcome.Released);
+            }
             while (true)
             {
                 var restore = await framework.RunOnFrameworkThread(() => RestoreAppearanceLease(lease));
@@ -187,6 +223,11 @@ public sealed partial class NativeAppearanceService
         }
         catch (TimeoutException) { return AppearanceResult(0, ApplyOutcome.Retryable, IssueCode.CompletionUnobservable, "Appearance restoration timed out."); }
         catch (Exception exception) { return AppearanceFailure(0, exception); }
+    }
+    private void RetireAppearanceLease(AppearanceLease lease)
+    {
+        appearanceLeases.Retire(lease);
+        appearanceGenerations.Remove(lease);
     }
     private unsafe (AppearanceReplayReceipt? Receipt, long Version, long SourceRevision) RestoreAppearanceLease(AppearanceLease lease)
     {
@@ -230,7 +271,7 @@ public sealed partial class NativeAppearanceService
         if ((replay.Inherited(lease.Actor)?.Revision ?? 0) != sourceRevision) return false;
         if (!CopiesRestored(lease.Actor)) return false;
         if (NativeCurrent(lease.Actor) && (receipt?.AppliedModel is not { } model || !replay.IsCurrent(model) || (nint)((FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)lease.Actor.Identity.Address)->DrawObject != model.Address)) return false;
-        appearanceLeases.Retire(lease); appearanceGenerations.Remove(lease);
+        RetireAppearanceLease(lease);
         NotifyRestoredCopies(lease.Actor);
         if (lease.Actor.IsAlive && lease.InitialLocalVersion != appearanceLeases.LocalVersion(lease.Actor)) localAppearanceChanges.Add(lease.Actor.Generation);
         if (!appearanceLeases.Local(lease.Actor).HasSelections)

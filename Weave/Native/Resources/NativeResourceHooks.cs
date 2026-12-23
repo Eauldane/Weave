@@ -23,6 +23,55 @@ internal sealed unsafe partial class NativeResourceHooks : IDisposable
     private readonly NativeActorRouting actors;
     private readonly Action<nint> acquired;
     private readonly ActorResourceCapture capture;
+    private readonly NativeLodPrototype lods;
+    private readonly Bc7Cache colours;
+    private readonly ConcurrentDictionary<nint, NativeTextureTrial.Session> textureTrials = new();
+    internal NativeTextureTrial.Session? TextureTrial { get; private set; }
+
+    internal void TrackTrial(NativeTextureTrial.Session session)
+    {
+        textureTrials[session.Handle] = session;
+        if (!session.Automatic) TextureTrial = session;
+    }
+
+    internal void ForgetTrial(NativeTextureTrial.Session session)
+    {
+        textureTrials.TryRemove(session.Handle, out _);
+        if (TextureTrial == session) TextureTrial = null;
+    }
+
+    private NativeTextureTrial.Session? FindTrial(nint handle) => textureTrials.GetValueOrDefault(handle);
+    private delegate byte UpdateTextureLod(ResourceHandle* resource, ulong time);
+    private Hook<UpdateTextureLod>? updateTextureLod;
+
+    internal void EnableTextureTrial(IGameInteropProvider interop, nint address)
+    {
+        updateTextureLod ??= interop.HookFromAddress<UpdateTextureLod>(address, UpdateTextureLodDetour);
+        if (!updateTextureLod.IsEnabled) updateTextureLod.Enable();
+    }
+
+    private byte UpdateTextureLodDetour(ResourceHandle* resource, ulong time)
+    {
+        if (FindTrial((nint)resource) is not { } session)
+            return updateTextureLod!.OriginalDisposeSafe(resource, time);
+        if (resource->UserData != 0)
+        {
+            if (session.Automatic && !session.Restoring && resource->UserData == 2) return 0;
+            return updateTextureLod!.OriginalDisposeSafe(resource, time);
+        }
+
+        // The native copy path can publish an uninitialised immutable texture, Use
+        // manager's queued reread result (1) for this handle in both directions
+        var levels = (byte*)resource + 0x6C;
+        if (session.Requested || session.Restoring || resource->FileHandleIndex.Flags != 0) return 0;
+        session.Requested = true;
+        levels[2] = levels[3] = 0;
+        levels[0] = levels[1] = 2;
+        *(uint*)(levels + 4) = (uint)(time / 1000);
+        return 1;
+    }
+
+    internal void DisableTextureTrial() => updateTextureLod?.Disable();
     private Hook<GetSync>? getSync;
     private Hook<GetAsync>? getAsync;
     private Hook<Increment>? increment;
@@ -40,8 +89,10 @@ internal sealed unsafe partial class NativeResourceHooks : IDisposable
     private bool fileAdmissionClosed;
     private int reportedZeroReferenceDecrement;
 
-    public NativeResourceHooks(IGameInteropProvider interop, ISigScanner scanner, ResourceRequestRouter router, IPluginLog log, NativeActorRouting actors, Action<nint> acquired, ActorResourceCapture capture)
+    public NativeResourceHooks(IGameInteropProvider interop, ISigScanner scanner, ResourceRequestRouter router, IPluginLog log, NativeActorRouting actors, Action<nint> acquired, ActorResourceCapture capture, NativeLodPrototype lods, Bc7Cache colours)
     {
+        this.colours = colours;
+        this.lods = lods;
         this.router = router; this.log = log; this.actors = actors; this.acquired = acquired; this.capture = capture;
         try
         {
@@ -54,6 +105,7 @@ internal sealed unsafe partial class NativeResourceHooks : IDisposable
             readSqPack = interop.HookFromSignature<NativeFileReader>(NativeResourceSignatures.ReadSqPack, ReadSqPackDetour);
             createFile = interop.HookFromImport<CreateFile>(null, "KERNEL32.dll", "CreateFileW", 0, CreateFileDetour);
             CreateSubtypeHooks(interop, scanner);
+            lods.Initialize(interop);
             foreach (var snapshot in router.CachedSnapshots)
                 foreach (var file in snapshot.Files)
                 {
@@ -187,6 +239,12 @@ internal sealed unsafe partial class NativeResourceHooks : IDisposable
         lock (fileGate) pendingReads.Remove((nint)handle);
         using var lifetime = router.Lifetimes.BeginDestruction((nint)handle);
         capture.ForgetHandle((nint)handle);
+        if (handle->FileType == Mdl) lods.Forget((nint)handle);
+        if (handle->FileType == Tex)
+        {
+            colours.Forget((nint)handle);
+            lods.TextureTrace?.Forget((nint)handle);
+        }
         var result = destroyResource!.OriginalDisposeSafe(handle); lifetime?.Complete(); return result;
     }
     private void TrackLocal(NativeFileRoute route, uint type)
@@ -214,7 +272,48 @@ internal sealed unsafe partial class NativeResourceHooks : IDisposable
         if (scope is null) return 0;
         ObservePendingRead((nint)descriptor->ResourceHandle);
         var local = route.Kind == LocalRedirectKind.SourceFile;
-        return NativeFileReadScope.Execute(reader, descriptor, priority, sync, route.Target, local, local ? readFile : readSqPack!.OriginalDisposeSafe);
+        if (local && descriptor->ResourceHandle->FileType == Mdl)
+            return lods.Read(reader, descriptor, priority, sync, route, readFile);
+        if (local && descriptor->ResourceHandle->OtherState == 1
+            && FindTrial((nint)descriptor->ResourceHandle) is { } preview && preview.TryBorrow())
+        {
+            try
+            {
+                preview.ReadStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (sync == 0) Interlocked.Increment(ref preview.AsyncReads);
+                else Interlocked.Increment(ref preview.SyncReads);
+                return NativeFileReadScope.Execute(reader, descriptor, priority, sync, route.Target, true, readFile,
+                    trace: route.SharedIdentity != null ? lods.TextureTrace : null, borrowedFile: preview.File.DangerousGetHandle());
+            }
+            finally
+            {
+                preview.ReadEnd = System.Diagnostics.Stopwatch.GetTimestamp();
+                preview.ReturnFile();
+            }
+        }
+        var trace = local && descriptor->ResourceHandle->FileType == Tex && route.SharedIdentity != null
+            && descriptor->ResourceHandle->OtherState == 1 ? lods.TextureTrace : null;
+        if (local && route.ColourAsset && descriptor->ResourceHandle->FileType == Tex)
+        {
+            var handle = descriptor->ResourceHandle;
+            var reread = handle->OtherState == 1;
+            var path = colours.Select(route, (nint)handle, reread);
+            if (reread && path == null
+                && TexturePreviewSource.TryDescribe(NativeTextureTrial.Header((TextureResourceHandle*)handle), out var chain, true)
+                && chain.Format == 0x6432)
+            {
+                try
+                {
+                    using var file = TexturePreviewSource.Open(route.Target, NativeTextureTrial.Header((TextureResourceHandle*)handle), true);
+                    return NativeFileReadScope.Execute(reader, descriptor, priority, sync, route.Target, true, readFile,
+                        trace: trace, borrowedFile: file.DangerousGetHandle());
+                }
+                catch (Exception error) { log.Warning(error, "Could not reopen the original texture for an LOD change."); return 0; }
+            }
+            return NativeFileReadScope.Execute(reader, descriptor, priority, sync, route.Target, true, readFile, path, trace);
+        }
+        return NativeFileReadScope.Execute(reader, descriptor, priority, sync, route.Target, local,
+            local ? readFile : readSqPack!.OriginalDisposeSafe, trace: trace);
     }
     private nint CreateFileDetour(char* name, uint access, uint share, nint security, uint creation, uint flags, nint template)
     {
@@ -291,6 +390,8 @@ internal sealed unsafe partial class NativeResourceHooks : IDisposable
 
     public void Dispose()
     {
+        updateTextureLod?.Dispose();
+        lods.Stop();
         getSync?.Dispose(); getAsync?.Dispose(); decrement?.Dispose(); increment?.Dispose(); DisposeSubtypeHooks(); readSqPack?.Dispose(); createFile?.Dispose(); destroyResource?.Dispose();
     }
 }

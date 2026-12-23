@@ -17,6 +17,7 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
     private readonly WindowSystem windows = new("Weave");
     private readonly MainWindow window;
     private readonly RenderProfilerWindow profiler;
+    private readonly SettingsWindow settings;
     private readonly NativeResourceService resources;
     private readonly CommonSyncProvider sync;
     private readonly NativeAppearanceService appearance;
@@ -40,6 +41,13 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
         var mannequins = mannequinRows.Where(eventNpcs.HasRow).ToHashSet();
         resources = new(interop, scanner, framework, log, path => dataManager.GetFile(path)?.Data, Path.Combine(directory, "generated"), objects, conditions, client, targets, timelines, humans, mannequins);
         resources.ScreenGui = gameGui;
+        var config = plugin.GetPluginConfig() as WeaveSettings ?? new();
+        resources.Lods.Enabled = config.SharedModelLods;
+        resources.Lods.Distances.Policy = new(config.LodDistancePercent, config.KeepSelfNative, config.VanillaLodDistancePercent);
+        resources.Lods.Cache.StartBackgroundScan(Path.Combine(directory, "..", "Snowcloak", "config.json"), SnowcloakModelReader.Open);
+        resources.TexturePolicy = config.TexturePolicy();
+        resources.AnimationPolicy = config.AnimationPolicy();
+        resources.Colours.Enabled = config.CompressSyncedColours;
         var items = new GameItemModels(dataManager);
         appearance = new(objects, framework, log, items, client, conditions, interop, scanner);
         appearance.ScreenRebuild = resources.RebuildScreenActor;
@@ -48,19 +56,23 @@ public sealed partial class Plugin : IAsyncDalamudPlugin
         resources.CharacterCopied += (copy, source) => appearance.AssociateCopy(new(copy.Index, copy.ObjectId, copy.Address, copy.EntityId), new(source.Index, source.ObjectId, source.Address, source.EntityId));
         var customization = new GameCustomizationData(dataManager.Excel, path => dataManager.GetFile(path)?.Data, dataManager.FileExists);
         window = new(directory, new GameImcDefaults(path => dataManager.GetFile(path)?.Data), resources, appearance, items, customization, textures, targets); windows.AddWindow(window);
-        sync = new(pluginInterface, framework, log, resources, window.Mods);
-        appearanceSync = new(pluginInterface, framework, log, appearance);
+        settings = new(plugin, config, resources, log, new(window.Mods, resources, framework, log));
+        windows.AddWindow(settings);
         automation = new(window.Mods, window.Appearance, resources, appearance, framework, log, dataManager, directory);
+        sync = new(pluginInterface, framework, log, resources, window.Mods, automation);
+        appearanceSync = new(pluginInterface, framework, log, appearance);
         profiler = new(framework, resources, log); windows.AddWindow(profiler);
-        commands.AddHandler("/weave", new CommandInfo(OnCommand) { HelpMessage = "Open Weave. Use /weave profiler to toggle the rendering profiler." });
-        plugin.UiBuilder.Draw += Draw; plugin.UiBuilder.OpenMainUi += Open; plugin.UiBuilder.OpenConfigUi += Open;
+        commands.AddHandler("/weave", new CommandInfo(OnCommand) { HelpMessage = "Open Weave. Use /weave settings or /weave profiler to open those windows." });
+        plugin.UiBuilder.Draw += Draw; plugin.UiBuilder.OpenMainUi += Open; plugin.UiBuilder.OpenConfigUi += OpenSettings;
     }
     private void Draw() { window.PollOperations(); windows.Draw(); }
     private void Open() => window.IsOpen = true;
+    private void OpenSettings() => settings.IsOpen = true;
     private void OnCommand(string command, string arguments)
     {
         var args = arguments.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (args.Length > 0 && args[0].Equals("profiler", StringComparison.OrdinalIgnoreCase))
+        if (args.Length == 1 && args[0].Equals("settings", StringComparison.OrdinalIgnoreCase)) OpenSettings();
+        else if (args.Length > 0 && args[0].Equals("profiler", StringComparison.OrdinalIgnoreCase))
         {
             if (args.Length == 1) profiler.IsOpen = !profiler.IsOpen;
             else chat.PrintError("[Weave] Usage: /weave profiler");

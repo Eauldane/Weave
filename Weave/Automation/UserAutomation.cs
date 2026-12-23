@@ -32,6 +32,8 @@ internal sealed class UserAutomation : IDisposable
     private Dictionary<Guid, AppearanceState> decoded = [];
     private ImmutableArray<SavedDesign> lastDesigns;
     private LibraryState? lastAssignments, failedAssignments;
+    internal bool CollectionsReady => !mods.IsLoadingLibrary && mods.SavedState is { } state
+        && (ReferenceEquals(lastAssignments, state) || ReferenceEquals(failedAssignments, state));
     private Task? pending;
     private long nextUpdate;
     private long lastGearsetRevision;

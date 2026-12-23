@@ -22,6 +22,7 @@ internal sealed unsafe partial class NativeResourceHooks
     private delegate* unmanaged<ResourceHandle*, FileDescriptor*, byte, byte> loadSoundLocal;
     private delegate* unmanaged<ResourceHandle*, void> updateTextureCategory;
     private byte** lodConfiguration;
+    internal byte? TextureLevel => lodConfiguration != null && *lodConfiguration != null ? (*lodConfiguration)[0xE] : null;
 
     private void CreateSubtypeHooks(IGameInteropProvider interop, ISigScanner scanner)
     {
@@ -43,7 +44,12 @@ internal sealed unsafe partial class NativeResourceHooks
         return checkFileState!.OriginalDisposeSafe(service, crc);
     }
     private byte ModelExternalDetour(ResourceHandle* handle, FileDescriptor* descriptor, byte state, nint externalHeader)
-        => externalHeader == LocalModel ? loadModelLocal(handle, descriptor, state) : modelExternal!.OriginalDisposeSafe(handle, descriptor, state, externalHeader);
+    {
+        if (externalHeader != LocalModel) return modelExternal!.OriginalDisposeSafe(handle, descriptor, state, externalHeader);
+        var result = loadModelLocal(handle, descriptor, state);
+        lods.Loaded(handle, descriptor, result);
+        return result;
+    }
     private byte TextureOnLoadDetour(ResourceHandle* handle, FileDescriptor* descriptor, byte state)
     {
         var local = IsLocal(handle); var result = textureOnLoad!.OriginalDisposeSafe(handle, descriptor, state);

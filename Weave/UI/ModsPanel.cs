@@ -31,7 +31,7 @@ public sealed partial class ModsPanel : IDisposable
     private ImmutableDictionary<Guid, ImportedMod> publishedMods = ImmutableDictionary<Guid, ImportedMod>.Empty;
     public LibraryState? SavedState => Volatile.Read(ref savedState);
     public ImmutableDictionary<Guid, ImportedMod> ModDefinitions => Volatile.Read(ref publishedMods);
-    internal bool IsLoadingLibrary => loading;
+    internal bool IsLoadingLibrary => loading || restoringDefault;
     public IImcDefaults Defaults => defaults;
     public Func<ImmutableArray<SavedDesign>> AvailableDesigns { get; set; } = () => [];
     internal ImmutableArray<DesignModSettings> DesignModChoices()
@@ -57,6 +57,7 @@ public sealed partial class ModsPanel : IDisposable
     private EffectiveCollection? effective;
     private bool dirty;
     private bool loading;
+    private bool restoringDefault;
     private bool loadFailed;
     private string newName = "New collection";
     private string gamePath = string.Empty;
@@ -273,7 +274,7 @@ public sealed partial class ModsPanel : IDisposable
         var completed = operation;
         if (completed?.IsCompleted != true) return;
         var wasLoading = loading;
-        operation = null; loading = false;
+        operation = null; loading = false; restoringDefault = false;
         importProgress = null;
         try { completed.GetAwaiter().GetResult()(); }
         catch (OperationCanceledException) { status = "Cancelled"; if (wasLoading) loadFailed = true; }
@@ -368,6 +369,7 @@ public sealed partial class ModsPanel : IDisposable
                 updatedMod = null; resetSelections = [];
                 Volatile.Write(ref publishedMods, mods.ToImmutableDictionary()); Volatile.Write(ref savedState, state);
                 CheckStarterSetup();
+                restoringDefault = true;
                 operation = RestoreDefault(state, mods, token);
             };
         }, token);

@@ -47,6 +47,9 @@ public class ProviderServer<TActor>(ProviderRegistration registration, IProvider
     public event Action<string, ulong, byte[]>? ApplicationCompleted;
     public event Action<Exception>? Diagnostic;
 
+    internal bool HasOverride(ushort index) => leases.Values.Any(lease =>
+        !lease.Retired && lease.Index == index && backend.IsCurrent(lease.Actor));
+
     public void Invalidate(ProviderScope scope)
     {
         foreach (var lease in leases.Values.Where(l => ReferenceEquals(l.Scope, scope) && !l.Retired).ToArray())

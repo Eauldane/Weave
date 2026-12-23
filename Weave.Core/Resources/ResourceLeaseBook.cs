@@ -14,6 +14,8 @@ public sealed record ResourceLeaseTarget(ActorResourceActor Actor, ulong Coordin
 public sealed class ResourceLease
 {
     public string Owner { get; }
+    public Guid Registration { get; }
+    public bool RedrawOnRelease { get; internal set; }
     public ResourceLeaseTarget Target { get; }
     public ulong RequestId { get; internal set; }
     public bool Releasing { get; internal set; }
@@ -34,29 +36,29 @@ public sealed class ResourceLease
     internal void Activated(NativeFileSnapshot snapshot) { if (!activated.Contains(snapshot)) activated.Add(snapshot); }
     internal void Prepared(NativeFileSnapshot snapshot) { if (!prepared.Contains(snapshot)) prepared.Add(snapshot); }
     internal void ClearSnapshots() { Active = null; Staged = null; Binding = null; activated.Clear(); prepared.Clear(); fileWork.Clear(); }
-    internal ResourceLease(string owner, ResourceLeaseTarget target) { Owner = owner; Target = target; }
+    internal ResourceLease(string owner, ResourceLeaseTarget target, Guid registration) { Registration = registration; Owner = owner; Target = target; }
 }
 public sealed record ResourceStageOperation(ResourceLease Lease, long Operation, ResourceBindingPlan Plan, CancellationToken Token, ResourceFileWork FileWork);
 public sealed record ResourceBindingValidation(ResourceBindingPlan Plan, ResourceFileWork FileWork);
 public sealed class ResourceLeaseBook(ActorResourceRegistry actors)
 {
     private readonly Dictionary<string, ResourceLease> leases = new(StringComparer.Ordinal);
-    private readonly Dictionary<long, ResourceLease> owners = [];
+    private readonly Dictionary<(long Actor, Guid Registration), ResourceLease> owners = [];
     private readonly HashSet<string> retiredOwners = new(StringComparer.Ordinal);
     private long operation;
 
-    public ResourceStageOperation BeginStage(string owner, ResourceLeaseTarget target, ResourceBindingPlan plan)
+    public ResourceStageOperation BeginStage(string owner, ResourceLeaseTarget target, ResourceBindingPlan plan, Guid registration = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         if (retiredOwners.Contains(owner)) throw new ResourceOwnershipException("Resource lease is retired or releasing.");
         if (target.CoordinatorGeneration == 0 || !actors.IsCurrent(target.Actor)) throw new InvalidOperationException("Actor generation is unavailable.");
         if (!leases.TryGetValue(owner, out var lease))
         {
-            if (owners.ContainsKey(target.Actor.Generation)) throw new ResourceOwnershipException("Actor already has a resource lease.");
-            lease = new(owner, target); leases.Add(owner, lease); owners.Add(target.Actor.Generation, lease);
+            if (owners.ContainsKey((target.Actor.Generation, registration))) throw new ResourceOwnershipException("This registration already has a resource lease for the actor.");
+            lease = new(owner, target, registration); leases.Add(owner, lease); owners.Add((target.Actor.Generation, registration), lease);
         }
         if (lease.Retired || lease.Releasing) throw new ResourceOwnershipException("Resource lease is retired or releasing.");
-        if (lease.Target != target) throw new ResourceOwnershipException("Resource lease belongs to another actor generation.");
+        if (lease.Target != target || lease.Registration != registration) throw new ResourceOwnershipException("Resource lease belongs to another actor generation.");
         lease.Cancellation.Cancel(); lease.Cancellation.Dispose(); lease.Cancellation = new();
         lease.RequestId = plan.RequestId; lease.Operation = ++operation;
         return new(lease, lease.Operation, plan, lease.Cancellation.Token, lease.BeginFileWork());
@@ -101,6 +103,7 @@ public sealed class ResourceLeaseBook(ActorResourceRegistry actors)
         if (!leases.TryGetValue(owner, out var lease)) return null;
         if (lease.Retired || lease.Releasing) return lease;
         lease.Releasing = true; lease.Cancellation.Cancel(); lease.Operation = ++operation;
+        lease.RedrawOnRelease = actors.HasTemporaryOwner(lease.Target.Actor, owner);
         actors.RemoveTemporary(lease.Target.Actor, owner); return lease;
     }
     public void Retire(ResourceLease lease)
@@ -110,14 +113,14 @@ public sealed class ResourceLeaseBook(ActorResourceRegistry actors)
         if (lease.PendingFileWork.Length != 0) throw new InvalidOperationException("Resource file work is still running.");
         lease.Retired = true; lease.Cancellation.Dispose();
         lease.ClearSnapshots();
-        if (owners.GetValueOrDefault(lease.Target.Actor.Generation) == lease) owners.Remove(lease.Target.Actor.Generation);
+        owners.Remove((lease.Target.Actor.Generation, lease.Registration));
     }
     public ResourceLease? Find(string owner) => leases.GetValueOrDefault(owner);
     public ResourceLease Redraw(string owner, ResourceLeaseTarget target, ulong requestId)
     {
         if (requestId == 0) throw new InvalidDataException("Request ID must be nonzero.");
         if (!leases.TryGetValue(owner, out var lease) || lease.Retired || lease.Releasing || lease.Target != target || lease.Active is null
-            || !actors.HasTemporaryOwner(target.Actor, owner) || !ReferenceEquals(actors.Select(target.Actor, null).Snapshot, lease.Active))
+            || !actors.HasTemporarySnapshot(target.Actor, owner, lease.Active))
             throw new ResourceOwnershipException("Active resource lease is unavailable.");
         lease.RequestId = requestId; return lease;
     }

@@ -19,6 +19,7 @@ public sealed partial class NativeResourceService : IDisposable
     private readonly ResourceSnapshotRetirement snapshotRetirement;
     private readonly ResourceCacheRecovery cacheRecovery;
     private readonly TimelineCacheJournal timelineJournal;
+    private readonly NativeAnimationHistory animationHistory;
     private readonly ConcurrentDictionary<long, string> cacheRecords = [];
     private bool recoveredMetadata;
     private readonly ResourceRequestRouter router = new();
@@ -32,6 +33,8 @@ public sealed partial class NativeResourceService : IDisposable
     private readonly ConcurrentDictionary<long, string> generatedSnapshots = [];
     private readonly Dictionary<long, NativeFileSnapshot> localSnapshots = [];
     private NativeResourceHooks? hooks;
+    internal NativeLodPrototype Lods { get; }
+    internal Bc7Cache Colours { get; }
     private NativeMetadataHooks? metadataHooks;
     private NativeModelMetadataHooks? modelHooks;
     private NativeSubresourceHooks? subresourceHooks;
@@ -64,6 +67,9 @@ public sealed partial class NativeResourceService : IDisposable
         IEnumerable<KeyValuePair<string, uint>> actionTimelines, IReadOnlySet<uint> humanModels, IReadOnlySet<uint> mannequinIds)
     {
         this.interop = interop; this.scanner = scanner; this.framework = framework; this.log = log;
+        Lods = new(Path.GetDirectoryName(generatedDirectory)!, log);
+        Colours = new(Path.GetDirectoryName(generatedDirectory)!, SnowcloakModelReader.Open,
+            (bytes, token) => Bc7Encoder.Encode(bytes, 0, token), error => log.Warning(error, "Could not prepare a local BC7 texture."));
         capture = new(actor => capturedChanges.TryAdd(actor, 0));
         this.readGameFile = readGameFile; snapshotStorage = new(generatedDirectory); snapshotRetirement = new(router, CleanupSnapshot); this.client = client; this.conditions = conditions;
         actors = new(objects, framework, router, scanner, client, humanModels, mannequinIds);
@@ -84,13 +90,23 @@ public sealed partial class NativeResourceService : IDisposable
         }
         leases = new(actors.Registry);
         redraw = new(framework, objects, actors, conditions, client, targets, RefreshScreen, log);
+        animationHistory = new(Path.Combine(Path.GetDirectoryName(generatedDirectory)!, "animation-history"), actors, router, framework, log);
         framework.Update += ReclaimLocalSnapshots;
+        animationTargets = targets;
+        framework.Update += UpdateDistantAnimations;
         actors.Observed = ObserveAssignment;
         actors.OwnershipChanged = actor => assignmentChanges[actor] = 0;
         var restoredTimelines = router.TimelineCache.Capture();
-        if (recoveredCount != 0 || !restoredTimelines.Keys.IsEmpty || !restoredTimelines.Ids.IsEmpty) _ = framework.RunOnFrameworkThread(() =>
+        _ = framework.RunOnFrameworkThread(() =>
         {
             if (disposed) return;
+            try
+            {
+                var configuration = scanner.GetStaticAddressFromSig(NativeResourceSignatures.LodConfig);
+                unsafe { Lods.Distances.Initialize(interop, actors.Registry, (byte**)configuration); }
+            }
+            catch (Exception exception) { log.Warning(exception, "Could not initialize character LOD distances."); }
+            if (recoveredCount == 0 && restoredTimelines.Keys.IsEmpty && restoredTimelines.Ids.IsEmpty) return;
             try { Initialize(null); }
             catch (Exception exception) { log.Error(exception, "Could not initialize recovered resource hooks."); }
         });
@@ -129,7 +145,7 @@ public sealed partial class NativeResourceService : IDisposable
     internal NativeMeshHook MeshHook()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        return meshHook ??= new(interop);
+        return meshHook ??= new(interop, Lods);
     }
 
     internal void StopProfiling()
@@ -141,18 +157,24 @@ public sealed partial class NativeResourceService : IDisposable
         meshHook = null;
     }
 
-    internal bool ShaderOverrides => router.HasShaderOverrides;
+    internal ShaderOverrides ShaderSlots => router.ShaderSlots;
+    internal void SampleShaders(ShaderTimings? sample)
+    {
+        if (shaderResources != null) shaderResources.Sample = sample;
+    }
+    internal byte? TextureLevel => hooks?.TextureLevel;
+    internal NativeLodPreview PreviewLod(byte level) => Lods.Distances.Preview(level);
 
     private void Initialize(NativeFileSnapshot? snapshot)
     {
-        hooks ??= new(interop, scanner, router, log, actors, resource => vfxHooks?.ObserveResource(resource), capture);
+        hooks ??= new(interop, scanner, router, log, actors, resource => vfxHooks?.ObserveResource(resource), capture, Lods, Colours);
         subresourceHooks ??= new(interop, router);
         pathHooks ??= new(interop, scanner, actors, router);
         actorHooks ??= new(interop, pathHooks.HumanTable, actors);
         copyHooks ??= new(interop, actors);
         shaderResources ??= new(scanner, router);
         deformerHooks ??= new(interop, scanner, pathHooks.HumanTable, actors, router, shaderResources);
-        MeshHook().Resources = shaderResources;
+        if (shaderResources.Enabled(ShaderOverrides.MeshPass)) MeshHook().Resources = shaderResources;
         shaderHooks ??= new(interop, scanner, pathHooks.HumanTable, shaderResources);
         animationHooks ??= new(interop, scanner, actors, conditions, router.TimelineCache, framework);
         vfxHooks ??= new(interop, scanner, actors, router, framework);
@@ -227,8 +249,19 @@ public sealed partial class NativeResourceService : IDisposable
         NativeFileSnapshot? snapshot = null;
         try
         {
-            snapshot = router.Prepare(collection, name, prepared.Files, syncedFiles) with { Metadata = compiled.Plan, LogicalFiles = resolved.Files, LogicalMetadata = resolved.Metadata };
+            snapshot = router.Prepare(collection, name, prepared.Files, syncedFiles, token, Colours.Enabled) with { Metadata = compiled.Plan, LogicalFiles = resolved.Files, LogicalMetadata = resolved.Metadata };
+            if (!syncedFiles.IsDefaultOrEmpty && Colours.Enabled)
+                foreach (var route in snapshot.Files.Values) Colours.Prepare(route);
             if (prepared.Directory is not null) generatedSnapshots[snapshot.Revision] = prepared.Directory;
+            if (!syncedFiles.IsDefaultOrEmpty && Lods.Enabled)
+            {
+                foreach (var file in snapshot.Files.Values)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (file.Target.EndsWith(".mdl", StringComparison.Ordinal) && file.SharedIdentity != null)
+                        Lods.Cache.Prepare(snapshot.Revision, file.Target);
+                }
+            }
             cacheRecords[snapshot.Revision] = cacheRecovery.Save(router.ExportCache(snapshot), prepared.Directory);
             return (snapshot, prepared.Directory);
         }
@@ -236,6 +269,7 @@ public sealed partial class NativeResourceService : IDisposable
     }
     private void CleanupSnapshot(long revision)
     {
+        Lods.Cache.Release(revision);
         if (generatedSnapshots.TryGetValue(revision, out var directory)) DeletePreparedDirectory(directory);
         if (cacheRecords.TryGetValue(revision, out var record)) { cacheRecovery.Delete(record); cacheRecords.TryRemove(revision, out _); }
     }
@@ -256,6 +290,9 @@ public sealed partial class NativeResourceService : IDisposable
     private void ReclaimLocalSnapshots(IFramework update)
     {
         if (disposed) return;
+        if (textureScan is { IsCompleted: true }) textureScan = null;
+        UpdateTexturePreview();
+        UpdateLodRedraws();
         foreach (var (actor, _) in capturedChanges)
             if (capturedChanges.TryRemove(actor, out _) && actors.IsCurrent(actor)) NotifyLocalChanged(actor);
         if (localSnapshots.Count == 0) return;
@@ -280,9 +317,19 @@ public sealed partial class NativeResourceService : IDisposable
     public void Dispose(Task appearanceStopped)
     {
         if (disposed) return; disposed = true; framework.Update -= ReclaimLocalSnapshots;
+        framework.Update -= UpdateDistantAnimations;
         actors.Observed = null; actors.OwnershipChanged = null; actors.Copied = null;
         void Stop()
         {
+            AnimationLods?.Dispose();
+            AnimationLods = null;
+            PreviewQuarter = false;
+            BenchmarkRequested = false;
+            lodChecks.Clear();
+            Lods.Enabled = false;
+            Colours.Enabled = false;
+            conversionStop.Cancel();
+            Lods.Distances.Dispose();
             var affected = hooks is null || framework.IsFrameworkUnloading ? [] : CaptureActorSelections().Where(pair => pair.Value is not null).Select(pair => pair.Key).ToArray();
             var started = Stopwatch.GetTimestamp();
             var phase = "restoring actor appearance";
@@ -316,6 +363,9 @@ public sealed partial class NativeResourceService : IDisposable
                 void Finish(IFramework update)
                 {
                     if (!appearanceStopped.IsCompleted) return;
+                    phase = "restoring the texture preview";
+                    UpdateTexturePreview();
+                    if (TexturePreviewBusy || AutomaticTexturesBusy) return;
                     phase = "waiting for animation and effect callbacks";
                     if (papHooks?.TryStop() == false || animationHooks?.TryStop() == false || vfxHooks?.TryStop() == false) return;
                     phase = "waiting for native file reads";
@@ -324,7 +374,11 @@ public sealed partial class NativeResourceService : IDisposable
                     UnloadDelayed = null;
                     framework.Update -= Finish; pollStop = null;
                     try { screenViews?.Dispose(); copyHooks?.Dispose(); modelHooks?.Dispose(); metadataHooks?.Dispose(); shaderHooks?.Dispose(); meshHook?.Dispose(); deformerHooks?.Dispose(); vfxHooks?.Dispose(); animationHooks?.Dispose(); actorHooks?.Dispose(); pathHooks?.Dispose(); subresourceHooks?.Dispose(); hooks?.Dispose(); }
-                    finally { router.Lifetimes.Stop(); actors.Dispose(); _ = StopTimelineJournal(); }
+                    finally
+                    {
+                        var history = animationHistory.DisposeAsync();
+                        router.Lifetimes.Stop(); actors.Dispose(); _ = StopJournals(history);
+                    }
                 }
                 pollStop = () => Finish(framework);
                 framework.Update += Finish;
@@ -333,9 +387,33 @@ public sealed partial class NativeResourceService : IDisposable
         }
         if (framework.IsInFrameworkUpdateThread) Stop(); else _ = framework.RunOnFrameworkThread(Stop);
     }
-    private async Task StopTimelineJournal()
+    private async Task StopJournals(ValueTask history)
     {
-        try { await timelineJournal.DisposeAsync().ConfigureAwait(false); }
+        try { await history.ConfigureAwait(false); }
+        catch (Exception error) { log.Warning(error, "Could not finish saving animation history."); }
+        try
+        {
+            if (lodValidation != null)
+            {
+                try { await lodValidation.Files.ConfigureAwait(false); }
+                catch (Exception error) { log.Warning(error, "Could not finish the pending LOD file check."); }
+            }
+            if (textureScan != null)
+            {
+                try { await textureScan.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (Exception error) { log.Warning(error, "Stopped BC7 scan during unload."); }
+            }
+            if (conversion != null)
+            {
+                try { await conversion.ConfigureAwait(false); }
+                catch (Exception error) { log.Warning(error, "Stopped BC7 conversion during unload."); }
+            }
+            conversionStop.Dispose();
+            await Colours.DisposeAsync().ConfigureAwait(false);
+            await Lods.Cleanup().ConfigureAwait(false);
+            await timelineJournal.DisposeAsync().ConfigureAwait(false);
+        }
         catch (Exception exception) { log.Warning(exception, "Could not finish saving timeline cache state."); }
         finally { stopped.TrySetResult(); }
     }

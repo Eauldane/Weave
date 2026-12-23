@@ -18,7 +18,7 @@ public sealed partial class Plugin
     {
         await framework.RunOnFrameworkThread(() =>
         {
-            plugin.UiBuilder.Draw -= Draw; plugin.UiBuilder.OpenMainUi -= Open; plugin.UiBuilder.OpenConfigUi -= Open;
+            plugin.UiBuilder.Draw -= Draw; plugin.UiBuilder.OpenMainUi -= Open; plugin.UiBuilder.OpenConfigUi -= OpenSettings;
             commands.RemoveHandler("/weave"); automation.Dispose(); profiler.Dispose(); windows.RemoveAllWindows(); window.Dispose(); appearanceSync.Dispose(); sync.Dispose();
             appearance.Dispose(resources.AssignmentsCleared); resources.Dispose(appearance.Stopped);
         }).ConfigureAwait(false);
@@ -29,7 +29,7 @@ public sealed partial class Plugin
                 await framework.RunOnFrameworkThread(() => { appearance.PollStop(); resources.PollStop(); }).ConfigureAwait(false);
             await Task.WhenAny(stopped, Task.Delay(25)).ConfigureAwait(false);
         }
-        await stopped.ConfigureAwait(false);
+        await Task.WhenAll(stopped, profiler.CountersStopped).ConfigureAwait(false);
         await framework.RunOnFrameworkThread(ElezenInit.Dispose).ConfigureAwait(false);
     }
 }

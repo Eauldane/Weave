@@ -1,3 +1,4 @@
+using Weave.Core;
 using System.Runtime.InteropServices;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
@@ -7,7 +8,7 @@ using FFXIVClientStructs.FFXIV.Client.System.Resource.Handle;
 namespace Weave;
 
 internal enum NativeShaderPass { Human, Slot, Material, Mesh, ColorTable }
-internal enum NativeShaderSlot { Skin, Stockings, Legacy, Iris, Glass, Transparency, Tattoo, Mask, None }
+
 internal unsafe delegate nint NativeHumanMaterial(CharacterBase* model, ModelRenderer.OnRenderMaterialParams* parameters);
 internal unsafe delegate nint NativeRendererMaterial(ModelRenderer* renderer, nint parameters, Material* material, uint index);
 internal unsafe delegate void NativeRendererMesh(ModelRenderer* renderer, NativeShaderPayload* payload, uint first, uint second, uint third, uint fourth);
@@ -30,33 +31,33 @@ internal unsafe struct NativeShaderWrapper
 
 internal static unsafe class NativeShaderMemory
 {
-    internal static NativeShaderSlot Select(ReadOnlySpan<byte> name, NativeShaderPass pass)
+    internal static ShaderOverrides Select(ReadOnlySpan<byte> name, NativeShaderPass pass)
     {
-        if (pass == NativeShaderPass.Human) return name.SequenceEqual("skin.shpk"u8) ? NativeShaderSlot.Skin : NativeShaderSlot.None;
-        if (pass == NativeShaderPass.Slot) return name.SequenceEqual("characterstockings.shpk"u8) ? NativeShaderSlot.Stockings : NativeShaderSlot.None;
-        if (pass == NativeShaderPass.ColorTable) return name.SequenceEqual("characterlegacy.shpk"u8) ? NativeShaderSlot.Legacy : NativeShaderSlot.None;
-        if (name.SequenceEqual("characterocclusion.shpk"u8) || name.SequenceEqual("hairmask.shpk"u8)) return NativeShaderSlot.Mask;
+        if (pass == NativeShaderPass.Human) return name.SequenceEqual("skin.shpk"u8) ? ShaderOverrides.Skin : ShaderOverrides.None;
+        if (pass == NativeShaderPass.Slot) return name.SequenceEqual("characterstockings.shpk"u8) ? ShaderOverrides.Stockings : ShaderOverrides.None;
+        if (pass == NativeShaderPass.ColorTable) return name.SequenceEqual("characterlegacy.shpk"u8) ? ShaderOverrides.Legacy : ShaderOverrides.None;
+        if (name.SequenceEqual("characterocclusion.shpk"u8) || name.SequenceEqual("hairmask.shpk"u8)) return ShaderOverrides.Mask;
         if (pass == NativeShaderPass.Mesh)
         {
-            if (name.SequenceEqual("iris.shpk"u8)) return NativeShaderSlot.Iris;
-            return name.SequenceEqual("characterstockings.shpk"u8) ? NativeShaderSlot.Stockings : NativeShaderSlot.None;
+            if (name.SequenceEqual("iris.shpk"u8)) return ShaderOverrides.Iris;
+            return name.SequenceEqual("characterstockings.shpk"u8) ? ShaderOverrides.Stockings : ShaderOverrides.None;
         }
-        if (name.SequenceEqual("characterglass.shpk"u8)) return NativeShaderSlot.Glass;
-        if (name.SequenceEqual("charactertransparency.shpk"u8)) return NativeShaderSlot.Transparency;
-        return name.SequenceEqual("charactertattoo.shpk"u8) ? NativeShaderSlot.Tattoo : NativeShaderSlot.None;
+        if (name.SequenceEqual("characterglass.shpk"u8)) return ShaderOverrides.Glass;
+        if (name.SequenceEqual("charactertransparency.shpk"u8)) return ShaderOverrides.Transparency;
+        return name.SequenceEqual("charactertattoo.shpk"u8) ? ShaderOverrides.Tattoo : ShaderOverrides.None;
     }
-    internal static nint* Slot(CharacterUtility* utility, ModelRenderer* renderer, NativeShaderSlot slot)
+    internal static nint* Slot(CharacterUtility* utility, ModelRenderer* renderer, ShaderOverrides slot)
     {
         switch (slot)
         {
-            case NativeShaderSlot.Skin: return utility == null ? null : (nint*)&utility->SkinShaderPackageResourceHandle;
-            case NativeShaderSlot.Stockings: return utility == null ? null : (nint*)&utility->StockingsShaderPackageResourceHandle;
-            case NativeShaderSlot.Legacy: return utility == null ? null : (nint*)&utility->LegacyCharacterShaderPackageResourceHandle;
-            case NativeShaderSlot.Iris: return renderer == null ? null : (nint*)&renderer->IrisShaderPackage;
-            case NativeShaderSlot.Glass: return renderer == null ? null : (nint*)&renderer->CharacterGlassShaderPackage;
-            case NativeShaderSlot.Transparency: return renderer == null ? null : (nint*)&renderer->CharacterTransparencyShaderPackage;
-            case NativeShaderSlot.Tattoo: return renderer == null ? null : (nint*)&renderer->CharacterTattooShaderPackage;
-            case NativeShaderSlot.Mask: return renderer == null ? null : (nint*)&renderer->CharacterOcclusionShaderPackage;
+            case ShaderOverrides.Skin: return utility == null ? null : (nint*)&utility->SkinShaderPackageResourceHandle;
+            case ShaderOverrides.Stockings: return utility == null ? null : (nint*)&utility->StockingsShaderPackageResourceHandle;
+            case ShaderOverrides.Legacy: return utility == null ? null : (nint*)&utility->LegacyCharacterShaderPackageResourceHandle;
+            case ShaderOverrides.Iris: return renderer == null ? null : (nint*)&renderer->IrisShaderPackage;
+            case ShaderOverrides.Glass: return renderer == null ? null : (nint*)&renderer->CharacterGlassShaderPackage;
+            case ShaderOverrides.Transparency: return renderer == null ? null : (nint*)&renderer->CharacterTransparencyShaderPackage;
+            case ShaderOverrides.Tattoo: return renderer == null ? null : (nint*)&renderer->CharacterTattooShaderPackage;
+            case ShaderOverrides.Mask: return renderer == null ? null : (nint*)&renderer->CharacterOcclusionShaderPackage;
             default: return null;
         }
     }

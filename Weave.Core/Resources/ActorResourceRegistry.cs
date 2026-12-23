@@ -14,6 +14,20 @@ public sealed class ActorResourceActor(ActorResourceIdentity identity, long gene
 public readonly record struct ActorResourceSelection(NativeFileSnapshot? Snapshot, ActorResourceActor? Actor)
 {
     internal ActorModelBinding? Model { get; init; }
+    public ActorModelCreation? Creation => Model?.Creation;
+    public bool HasModel => Model != null;
+    public bool Creating { get; internal init; }
+    public ActorResourceSelection ForCreation() => new(Snapshot, Actor) { Creating = true };
+
+    public void ObserveSkeleton(AnimationSkeleton? skeleton)
+    {
+        if (Model is { Expired: false, Creation: not null } model && model.Actor == Actor)
+            model.Skeleton = skeleton;
+    }
+
+    public ActorResourceSelection ForAnimation(ActorResourceSelection? inherited)
+        => Actor is null && inherited is { Actor.IsAlive: true } parent && parent.Model is not { Expired: true }
+            ? parent : this;
 }
 public sealed record ActorModelCreation(ActorResourceActor Actor, long Generation, long Revision);
 internal sealed class ActorModelBinding(ActorResourceActor actor, ActorModelCreation? creation = null,
@@ -22,6 +36,7 @@ internal sealed class ActorModelBinding(ActorResourceActor actor, ActorModelCrea
     internal readonly ActorResourceActor Actor = actor;
     internal readonly ActorModelCreation? Creation = creation;
     internal readonly NativeFileSnapshot? Snapshot = snapshot;
+    internal volatile AnimationSkeleton? Skeleton;
     internal volatile bool Expired;
     internal void Expire() { Expired = true; usage?.Dispose(); }
 }
@@ -33,7 +48,7 @@ public sealed class ActorResourceRegistry
     private readonly Dictionary<long, NativeFileSnapshot?> assignments = [];
     private readonly Dictionary<long, NativeFileSnapshot> policies = [];
     private readonly Dictionary<long, NativeFileSnapshot> designSettings = [];
-    private readonly Dictionary<long, (string Owner, NativeFileSnapshot Snapshot)> temporary = [];
+    private readonly Dictionary<long, List<(string Owner, NativeFileSnapshot Snapshot)>> temporary = [];
     private readonly record struct OwnerLink(ActorResourceActor Actor, bool Local, bool Temporary);
     private readonly Dictionary<long, OwnerLink> owners = [];
     private long generation;
@@ -100,7 +115,7 @@ public sealed class ActorResourceRegistry
         if (!IsCurrent(actor)) return null;
         if (!localBase)
             for (ActorResourceActor? current = actor; current is not null; current = TemporaryOwner(current))
-                if (temporary.TryGetValue(current.Generation, out var lease)) return lease.Snapshot;
+                if (temporary.TryGetValue(current.Generation, out var lease)) return lease[^1].Snapshot;
         for (ActorResourceActor? current = actor; current is not null; current = LocalOwner(current))
         {
             if (!localBase && designSettings.TryGetValue(current.Generation, out var design)) return design;
@@ -198,21 +213,30 @@ public sealed class ActorResourceRegistry
         lock (gate)
         {
             if (!IsCurrent(actor)) throw new InvalidOperationException("Actor is no longer available.");
-            if (temporary.TryGetValue(actor.Generation, out var previous) && previous.Owner != owner) throw new InvalidOperationException("Actor already has a temporary resource owner.");
-            temporary[actor.Generation] = (owner, snapshot);
+            if (!temporary.TryGetValue(actor.Generation, out var assignments))
+                temporary.Add(actor.Generation, assignments = []);
+            assignments.RemoveAll(entry => entry.Owner == owner);
+            assignments.Add((owner, snapshot));
         }
     }
     public bool RemoveTemporary(ActorResourceActor actor, string owner)
     {
         lock (gate)
         {
-            if (!temporary.TryGetValue(actor.Generation, out var current) || current.Owner != owner) return false;
-            temporary.Remove(actor.Generation); return true;
+            if (!temporary.TryGetValue(actor.Generation, out var assignments)) return false;
+            if (assignments.RemoveAll(entry => entry.Owner == owner) == 0) return false;
+            if (assignments.Count == 0) temporary.Remove(actor.Generation);
+            return true;
         }
+    }
+    internal bool HasTemporarySnapshot(ActorResourceActor actor, string owner, NativeFileSnapshot snapshot)
+    {
+        lock (gate) return IsCurrent(actor) && temporary.TryGetValue(actor.Generation, out var entries)
+            && entries.Any(entry => entry.Owner == owner && ReferenceEquals(entry.Snapshot, snapshot));
     }
     public bool HasTemporaryOwner(ActorResourceActor actor, string owner)
     {
-        lock (gate) return IsCurrent(actor) && temporary.TryGetValue(actor.Generation, out var current) && current.Owner == owner;
+        lock (gate) return IsCurrent(actor) && temporary.TryGetValue(actor.Generation, out var current) && current[^1].Owner == owner;
     }
     public bool HasTemporaryAssignment(ActorResourceActor actor)
     {
@@ -266,7 +290,7 @@ public sealed class ActorResourceRegistry
     public void ClearAssignments() { lock (gate) { assignments.Clear(); policies.Clear(); designSettings.Clear(); temporary.Clear(); } }
     public NativeFileSnapshot[] AssignedSnapshots
     {
-        get { lock (gate) return assignments.Values.OfType<NativeFileSnapshot>().Concat(policies.Values).Concat(designSettings.Values).Concat(temporary.Values.Select(v => v.Snapshot)).DistinctBy(s => s.Revision).ToArray(); }
+        get { lock (gate) return assignments.Values.OfType<NativeFileSnapshot>().Concat(policies.Values).Concat(designSettings.Values).Concat(temporary.Values.SelectMany(entries => entries.Select(v => v.Snapshot))).DistinctBy(s => s.Revision).ToArray(); }
     }
     private void Remove(ActorResourceActor actor)
     {

@@ -34,7 +34,8 @@ internal sealed unsafe class NativeAnimationHooks : IDisposable
         this.framework = framework;
         try
         {
-            Func<nint, IDisposable?> enterModel = actors.EnterModel; Func<nint, IDisposable?> enterActor = actors.EnterActor;
+            Func<nint, IDisposable?> enterModel = actors.EnterModel;
+            Func<nint, IDisposable?> enterAnimation = address => actors.Enter(actors.ForAnimation(address));
             var scheduleTimeline = (delegate* unmanaged<nint, nint>)scanner.ScanText(NativeAnimationSignatures.ScheduleTimeline);
             Hook<NativeMountAnimation>? mount = null;
             mount = Add(interop.HookFromSignature<NativeMountAnimation>(NativeAnimationSignatures.MountAnimation, (address, first, second, third) =>
@@ -52,13 +53,13 @@ internal sealed unsafe class NativeAnimationHooks : IDisposable
             dismount = Add(interop.HookFromSignature<NativeDismountAnimation>(NativeAnimationSignatures.Dismount, (container, data) =>
             {
                 using var call = new AnimationCall(this);
-                NativeTransientAnimation.Dismount(container, data, dismount!.OriginalDisposeSafe, enterActor);
+                NativeTransientAnimation.Dismount(container, data, dismount!.OriginalDisposeSafe, enterAnimation);
             }));
             Hook<NativeScheduleClipUpdate>? schedule = null;
             schedule = Add(interop.HookFromSignature<NativeScheduleClipUpdate>(NativeAnimationSignatures.ScheduleClipUpdate, scheduler =>
             {
                 using var call = new AnimationCall(this);
-                NativeTransientAnimation.Schedule(scheduler, actors.ScheduleOwner(scheduler, scheduleTimeline), schedule!.OriginalDisposeSafe, enterActor);
+                NativeTransientAnimation.Schedule(scheduler, actors.ScheduleOwner(scheduler, scheduleTimeline), schedule!.OriginalDisposeSafe, enterAnimation);
             }));
             var queries = new NativeClipQueries(
                 (delegate* unmanaged<nint, byte>)scanner.ScanText(NativeAnimationSignatures.ClipCanUseSource),
@@ -70,7 +71,7 @@ internal sealed unsafe class NativeAnimationHooks : IDisposable
                 using var call = new AnimationCall(this);
                 var owner = actors.ClipOwner(clip, queries);
                 if (owner == 0) return clipResources!.OriginalDisposeSafe(clip);
-                using var scope = actors.EnterActor(owner); return clipResources!.OriginalDisposeSafe(clip);
+                using var scope = enterAnimation(owner); return clipResources!.OriginalDisposeSafe(clip);
             }));
             Hook<ModelAnimation>? model = null;
             model = Add(interop.HookFromSignature<ModelAnimation>(NativeAnimationSignatures.ModelAnimation, address =>
@@ -104,7 +105,7 @@ internal sealed unsafe class NativeAnimationHooks : IDisposable
             action = Add(interop.HookFromSignature<ActionLoad>(NativeAnimationSignatures.ActionLoad, container =>
             {
                 using var call = new AnimationCall(this);
-                using var scope = actors.EnterActor(NativeAnimationMemory.ActionOwner(container)); action!.OriginalDisposeSafe(container);
+                using var scope = enterAnimation(NativeAnimationMemory.ActionOwner(container)); action!.OriginalDisposeSafe(container);
             }));
             Hook<PapLoad>? pap = null;
             pap = Add(interop.HookFromSignature<PapLoad>(NativeAnimationSignatures.PapLoad, (state, kind, name, variant) =>

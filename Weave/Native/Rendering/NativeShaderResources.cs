@@ -10,8 +10,9 @@ internal sealed unsafe class NativeShaderResources
 {
     private readonly nint* utility;
     private readonly ResourceRequestRouter router;
-    private readonly object[] gates = Enumerable.Range(0, (int)NativeShaderSlot.None).Select(_ => new object()).ToArray();
-    internal bool Enabled => router.HasShaderOverrides;
+    private readonly object[] gates = Enumerable.Range(0, 8).Select(_ => new object()).ToArray();
+    internal bool Enabled(ShaderOverrides slots) => (router.ShaderSlots & slots) != 0;
+    internal volatile ShaderTimings? Sample;
 
     internal NativeShaderResources(ISigScanner scanner, ResourceRequestRouter router)
     {
@@ -19,14 +20,16 @@ internal sealed unsafe class NativeShaderResources
     }
     internal NativeShaderScope Borrow(MaterialResourceHandle* material, NativeShaderPass pass, ModelRenderer* renderer = null)
     {
-        if (!Enabled || material == null || material->Strings == null || material->ShaderPackageResourceHandle == null) return default;
+        if (material == null || material->Strings == null || material->ShaderPackageResourceHandle == null) return default;
         var slot = NativeShaderMemory.Select(material->ShpkName.AsSpan(), pass);
-        return slot == NativeShaderSlot.None ? default : new NativeShaderScope(
-            NativeShaderMemory.Slot((CharacterUtility*)*utility, renderer, slot), (nint)material->ShaderPackageResourceHandle, gates[(int)slot]);
+        if (!Enabled(slot)) return default;
+        var index = System.Numerics.BitOperations.TrailingZeroCount((uint)slot);
+        return new NativeShaderScope(NativeShaderMemory.Slot((CharacterUtility*)*utility, renderer, slot),
+            (nint)material->ShaderPackageResourceHandle, gates[index], Sample);
     }
     internal NativeShaderScope ForSlot(CharacterBase* model, uint slot)
     {
-        if (!Enabled || model == null || model->Models == null || slot >= model->SlotCount) return default;
+        if (!Enabled(ShaderOverrides.Stockings) || model == null || model->Models == null || slot >= model->SlotCount) return default;
         var current = model->Models[slot];
         if (current == null) return default;
         for (uint index = 0; index < current->MaterialCount; index++)

@@ -71,6 +71,20 @@ public sealed class ActorResourceCapture(Action<ActorResourceActor> changed)
         lock (gate) dependencies.Remove(handle);
     }
 
+    public LocalResourceCapture CaptureForSync(ActorResourceActor actor, NativeFileSnapshot? snapshot,
+        IReadOnlyCollection<LoadedResourceRoute> loaded, Func<string, bool> isRenderOnly)
+    {
+        var (version, files) = Capture(actor, snapshot, loaded);
+        foreach (var file in files)
+        {
+            if (file.Kind != LocalRedirectKind.SourceFile) continue;
+            if (isRenderOnly(file.Target) || !File.Exists(file.Target))
+                return new(CaptureOutcome.Unavailable, 0, [], null, [new(6, IssueCode.LocalResourceUnavailable, "An original source file is unavailable.")]);
+        }
+        var metadata = CanonicalCodec.EncodeBody(snapshot?.LogicalMetadata ?? new MetadataBody([])).ToImmutableArray();
+        return new(CaptureOutcome.Complete, version, files, metadata, []);
+    }
+
     public (ulong Version, ImmutableArray<LocalRedirect> Files) Capture(ActorResourceActor actor,
         NativeFileSnapshot? snapshot, IReadOnlyCollection<LoadedResourceRoute> loaded)
     {

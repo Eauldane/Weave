@@ -21,6 +21,7 @@ internal sealed unsafe partial class NativeActorRouting : IDisposable
     private readonly GameObjectManager* manager;
     private readonly ThreadLocal<ActorResourceSelection?> owner = new();
     internal Action<ActorResourceActor>? Observed;
+    internal Action<ActorResourceSelection>? ModelCreated;
     internal Action<ActorResourceActor>? OwnershipChanged;
     internal Action<ActorResourceIdentity, ActorResourceIdentity>? Copied;
     internal volatile CollectionOwnership Ownership = new();
@@ -53,7 +54,8 @@ internal sealed unsafe partial class NativeActorRouting : IDisposable
         if (actor?.Identity != identity) { Refresh(); actor = Registry.FindActor(current.Address); }
         return actor is not null && actor.Identity == identity && IsCurrent(actor) ? new(actor, current.Name.TextValue) : null;
     }
-    private void Update(IFramework _) => Refresh();
+    internal ImmutableArray<ActorResourceActor> CurrentActors { get; private set; } = [];
+    private void Update(IFramework _) => CurrentActors = Refresh();
     private ImmutableArray<ActorResourceActor> Refresh()
     {
         var current = objects.OfType<ICharacter>().Select(a => new ActorResourceIdentity(a.ObjectIndex, a.GameObjectId, a.Address, ((GameObject*)a.Address)->EntityId));
@@ -122,22 +124,39 @@ internal sealed unsafe partial class NativeActorRouting : IDisposable
         if (actor is null) actor = ObserveNative(NativeOwnedActorMemory.Owner((GameObject*)address, manager == null ? null : &manager->Objects));
         if (actor is null) return new(router.Active, null);
         if (!IsCurrent(actor)) return new(null, actor);
-        if (owner.Value is { } current && current.Actor == actor) return current;
+        return WithDrawModel(Select(actor));
+    }
+    private ActorResourceSelection WithDrawModel(ActorResourceSelection selection)
+    {
+        if (selection.Creating || selection.HasModel || selection.Actor is not { } actor) return selection;
         var model = (nint)((GameObject*)actor.Identity.Address)->DrawObject;
-        return Registry.WithModel(Select(actor), model);
+        return Registry.WithModel(selection, model);
     }
     internal ActorResourceSelection ForModel(nint address)
     {
         var actor = Registry.FindModel(address);
         var inherited = owner.Value;
-        return actor is null ? inherited?.Actor is { IsAlive: false } expired ? new(null, expired) : inherited ?? new(router.Active, null)
-            : !IsCurrent(actor) ? new(null, actor) : Registry.WithModel(Select(actor), address);
+        if (actor is null)
+        {
+            if (inherited is not { Actor: { } parent } scope) return inherited ?? new(router.Active, null);
+            return IsCurrent(parent) ? WithDrawModel(scope) : new(null, parent);
+        }
+        if (!IsCurrent(actor)) return new(null, actor);
+        var selection = Select(actor);
+        return selection.Creating ? selection : Registry.WithModel(selection, address);
     }
     internal IDisposable EnterActor(nint address) => Enter(ForActor(address));
+    internal ActorResourceSelection ForAnimation(nint address)
+    {
+        var resolved = ForActor(address);
+        if (resolved.Actor is not null || owner.Value is not { Actor: { } actor } inherited || !IsCurrent(actor))
+            return resolved;
+        return resolved.ForAnimation(WithDrawModel(inherited));
+    }
     internal ActorResourceSelection ForIndex(int index)
-        => ForActor(manager == null ? 0 : (nint)NativeActorMemory.AtIndex(&manager->Objects, index));
+        => ForAnimation(manager == null ? 0 : (nint)NativeActorMemory.AtIndex(&manager->Objects, index));
     internal ActorResourceSelection ForPapState(nint state)
-        => ForActor(NativeAnimationMemory.PapOwner(state, manager == null ? null : &manager->Objects));
+        => ForAnimation(NativeAnimationMemory.PapOwner(state, manager == null ? null : &manager->Objects));
     internal nint ClipOwner(nint clip, NativeClipQueries queries)
         => queries.Owner(clip, manager == null ? null : &manager->Objects);
     internal nint ScheduleOwner(nint scheduler, delegate* unmanaged<nint, nint> timeline)
@@ -147,12 +166,12 @@ internal sealed unsafe partial class NativeActorRouting : IDisposable
     internal IDisposable? EnterListener(nint listener)
     {
         var actor = Registry.FindActor(NativeVfxMemory.ListenerActor(listener)) ?? Registry.FindModel(NativeVfxMemory.ListenerModel(listener));
-        return actor is null ? null : Enter(IsCurrent(actor) ? Select(actor) : new(null, actor));
+        return actor is null ? null : Enter(IsCurrent(actor) ? WithDrawModel(Select(actor)) : new(null, actor));
     }
     internal long Revision(ActorResourceActor actor) => Registry.Select(actor, router.Active).Snapshot?.Revision ?? 0;
     internal IDisposable EnterModel(nint address) => Enter(ForModel(address));
     internal IDisposable? EnterCreation()
-        => owner.Value is { } selection ? Enter(new(selection.Snapshot, selection.Actor)) : null;
+        => owner.Value is { } selection ? Enter(selection.ForCreation()) : null;
     internal IDisposable Enter(ActorResourceSelection selection)
     {
         var previous = owner.Value; owner.Value = selection;
@@ -168,6 +187,7 @@ internal sealed unsafe partial class NativeActorRouting : IDisposable
         if (model != 0 && owner.Value is { Actor: { } actor } selection && IsCurrent(actor))
         {
             Registry.CreatedModel(model, actor, selection.Snapshot, router.Lifetimes);
+            ModelCreated?.Invoke(Registry.WithModel(new(selection.Snapshot, actor), model));
         }
     }
     internal ActorModelCreation? Creation(ActorResourceActor actor, nint model) => Registry.Creation(actor, model);

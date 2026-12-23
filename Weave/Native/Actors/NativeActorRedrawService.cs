@@ -29,6 +29,9 @@ internal sealed class NativeActorRedrawService
     }
     internal ActorRedrawPhase? Phase(ActorResourceActor actor) => latest.GetValueOrDefault(actor.Generation)?.Phase;
     internal bool OwnsRedraw(ActorResourceActor actor) => queue.OwnsRedraw(actor);
+    internal bool CanRefreshLods(ActorResourceActor actor)
+        => !stopping && queue.PendingRedraw(actor) == null && backend.Read(actor) is
+            { Current: true, Supported: true, Blocked: false, Eligible: true, Hidden: false, Ready: true, Deferred: false };
     internal ActorRedrawResult? Result(ActorResourceActor actor)
         => latest.GetValueOrDefault(actor.Generation) is { Completion.IsCompletedSuccessfully: true } ticket ? ticket.Completion.GetAwaiter().GetResult() : null;
     internal ActorRedrawTicket Request(ActorResourceActor actor, CancellationToken token, Func<bool>? continueRequest = null, bool includeLocalOnly = false, Func<IDisposable?>? prepare = null)

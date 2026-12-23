@@ -30,17 +30,19 @@ internal sealed unsafe class NativeShaderHooks : IDisposable
     }
     private nint Human(CharacterBase* model, ModelRenderer.OnRenderMaterialParams* parameters)
     {
-        if (!resources.Enabled || parameters == null) return human!.OriginalDisposeSafe(model, parameters);
+        if (!resources.Enabled(ShaderOverrides.Skin) || parameters == null) return human!.OriginalDisposeSafe(model, parameters);
         using var scope = resources.Borrow(NativeShaderMemory.Material(parameters->Model, parameters->MaterialIndex), NativeShaderPass.Human);
         return human!.OriginalDisposeSafe(model, parameters);
     }
     private nint Material(ModelRenderer* renderer, nint parameters, Material* current, uint index)
     {
+        if (!resources.Enabled(ShaderOverrides.MaterialPass)) return material!.OriginalDisposeSafe(renderer, parameters, current, index);
         using var scope = resources.Borrow(current == null ? null : current->MaterialResourceHandle, NativeShaderPass.Material, renderer);
         return material!.OriginalDisposeSafe(renderer, parameters, current, index);
     }
     private nint Color(MaterialResourceHandle* current, byte first, byte second)
     {
+        if (!resources.Enabled(ShaderOverrides.Legacy)) return color!.OriginalDisposeSafe(current, first, second);
         using var scope = resources.Borrow(current == null || current->Material == null ? null : current, NativeShaderPass.ColorTable);
         return color!.OriginalDisposeSafe(current, first, second);
     }
@@ -50,11 +52,13 @@ internal sealed unsafe class NativeShaderHooks : IDisposable
 internal sealed unsafe class NativeMeshHook : IDisposable
 {
     private readonly Hook<NativeRendererMesh> mesh;
-    internal volatile RenderSample? Sample;
+    private readonly NativeLodPrototype lods;
+    internal RenderSample? Sample { get => lods.Sample; set => lods.Sample = value; }
     internal volatile NativeShaderResources? Resources;
 
-    internal NativeMeshHook(IGameInteropProvider interop)
+    internal NativeMeshHook(IGameInteropProvider interop, NativeLodPrototype lods)
     {
+        this.lods = lods;
         mesh = interop.HookFromSignature<NativeRendererMesh>(NativeShaderSignatures.Mesh, Mesh);
         try { mesh.Enable(); }
         catch { mesh.Dispose(); throw; }
@@ -62,8 +66,18 @@ internal sealed unsafe class NativeMeshHook : IDisposable
 
     private void Mesh(ModelRenderer* renderer, NativeShaderPayload* payload, uint first, uint second, uint third, uint fourth)
     {
-        if (Sample is { } sample) NativeRenderSample.Record(sample, payload, first, second, third, fourth);
-        if (Resources is not { Enabled: true } resources) { mesh.OriginalDisposeSafe(renderer, payload, first, second, third, fourth); return; }
+        if (Sample is { } sample)
+        {
+            var shared = payload != null ? lods.SharedModel((nint)payload->Resource) : null;
+            if (shared != null && payload->Parameters != null)
+                lods.SamplePreview((nint)payload->Resource, *(uint*)((byte*)payload->Parameters + 12));
+            NativeRenderSample.Record(sample, payload, first, second, third, fourth, shared);
+        }
+        if (Resources is not { } resources || !resources.Enabled(ShaderOverrides.MeshPass))
+        {
+            mesh.OriginalDisposeSafe(renderer, payload, first, second, third, fourth);
+            return;
+        }
         using var scope = resources.Borrow(NativeShaderMemory.Material(payload), NativeShaderPass.Mesh, renderer);
         mesh.OriginalDisposeSafe(renderer, payload, first, second, third, fourth);
     }
