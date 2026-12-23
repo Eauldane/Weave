@@ -186,7 +186,7 @@ public sealed partial class ModsPanel
                 var count = group.Count();
                 var label = count == 1 ? group.Key.TypeName : PluralName(group.Key.TypeName);
                 var details = string.Join("\n", group.Take(previewLimit).Select(item => item.Name));
-                if (count > previewLimit) details += $"\n… and {count - previewLimit} more";
+                if (count > previewLimit) details += $"\n... and {count - previewLimit} more";
                 return new ChangedObject($"[{count}] {label}", group.Key.Kind, Details: details);
             });
         return matches[true].Concat(summaries).ToArray();

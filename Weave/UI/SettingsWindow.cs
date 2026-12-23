@@ -244,7 +244,7 @@ internal sealed class SettingsWindow : Window
             if (Save()) resources.Colours.Enabled = compress;
             else settings.CompressSyncedColours = resources.Colours.Enabled;
         }
-        if (ImGui.Button("Compress my mod textures…"))
+        if (ImGui.Button("Compress my mod textures..."))
         {
             SaveTexturePolicy();
             modTextures.Show();
@@ -275,7 +275,7 @@ internal sealed class SettingsWindow : Window
             else settings.SharedModelLods = enabled = lods.Enabled;
         }
         ElezenImgui.ColouredWrappedText(lods.Status, ModernTheme.Palette.Accent);
-        if (enabled && lods.Cache.Scanning) ImGui.TextDisabled("Preparing Snowcloak recipes…");
+        if (enabled && lods.Cache.Scanning) ImGui.TextDisabled("Preparing Snowcloak recipes...");
 
         NextSection();
         ModernSection.Header(FontAwesomeIcon.Ruler, "LOD distances");

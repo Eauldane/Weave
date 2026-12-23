@@ -385,7 +385,7 @@ public sealed partial class NativeResourceService
         }
         foreach (var handle in expiredTextures) automaticTextures.Remove(handle);
         stats.Distant = candidates.Count;
-        TextureStatus = stopping ? "Restoring full resolution…" : !observed
+        TextureStatus = stopping ? "Restoring full resolution..." : !observed
             ? TextureLevel != 0 ? "Requires game texture LOD 0." : "Waiting for a world camera."
             : $"{stats.Eligible} eligible textures · {stats.Reduced} at quarter resolution";
     }

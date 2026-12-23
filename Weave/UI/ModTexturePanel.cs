@@ -147,8 +147,8 @@ internal sealed class ModTexturePanel(ModsPanel mods, NativeResourceService reso
             }
             if (ImGui.Button("Cancel")) cancellation!.Cancel();
             ImGui.SameLine();
-            ImGui.TextUnformatted(cancellation!.IsCancellationRequested ? "Cancelling…" : scan != null
-                ? "Scanning installed mods…" : Path.GetFileName(progress.Path));
+            ImGui.TextUnformatted(cancellation!.IsCancellationRequested ? "Cancelling..." : scan != null
+                ? "Scanning installed mods..." : Path.GetFileName(progress.Path));
             return;
         }
 

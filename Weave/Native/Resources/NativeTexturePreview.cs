@@ -127,11 +127,11 @@ public sealed partial class NativeResourceService
                     PreviewTextureSize = $"{actual.Width}×{actual.Height}, {actual.Mips} mips, {bytes / 1048576d:N2} MiB ({saved / 1048576d:N2} saved)";
                 }
                 else if (session.Diagnostic != null && !finished)
-                    PreviewTextureSize = "Waiting for the texture allocation…";
+                    PreviewTextureSize = "Waiting for the texture allocation...";
                 PreviewTextureReads = $"{session.AsyncReads} / {session.SyncReads}";
                 if (finished || session.Restoring) PreviewQuarter = false;
-                PreviewTextureStatus = error ?? (finished ? "Full resolution restored." : !PreviewQuarter ? "Restoring full resolution…"
-                    : session.Reduced ? "Quarter resolution." : "Waiting for the game to resize…");
+                PreviewTextureStatus = error ?? (finished ? "Full resolution restored." : !PreviewQuarter ? "Restoring full resolution..."
+                    : session.Reduced ? "Quarter resolution." : "Waiting for the game to resize...");
                 if (finished || session.Reduced && !reduced)
                     log.Information("Outfit texture preview: {Status} {Payload}, rereads (async / sync) {Reads}.",
                         PreviewTextureStatus, PreviewTextureSize, PreviewTextureReads);
@@ -160,7 +160,7 @@ public sealed partial class NativeResourceService
                 }
                 textureTrial ??= new(scanner);
                 PreviewTextureName = $"{target.Name} ({target.Full.Width}×{target.Full.Height})";
-                PreviewTextureStatus = "Checking the original texture…";
+                PreviewTextureStatus = "Checking the original texture...";
                 openingTexture = Task.Run(() => TexturePreviewSource.Open(target.Route.Target, target.Header));
                 return;
             }

@@ -110,7 +110,7 @@ internal sealed class RenderProfilerWindow : Window, IDisposable
         resources.ResetTextureStats();
         resources.AnimationLods?.ResetStats();
         times = new();
-        timing = "Waiting for frames…";
+        timing = "Waiting for frames...";
         rows.Clear();
         sections.Clear();
         previous = nextSample = 0;
@@ -200,7 +200,7 @@ internal sealed class RenderProfilerWindow : Window, IDisposable
         if (device != null) rows.Add(("Game frame limit", device->FrameRateLimitPreset == 0 ? "Off" : "Enabled"));
         if (counters?.Latest is not { } sample)
         {
-            rows.Add(("CPU and GPU timing", "Collecting…"));
+            rows.Add(("CPU and GPU timing", "Collecting..."));
             return;
         }
         string Busy(double? ms) => ms is { } value ? $"{value:F2} ms ({value / sample.FrameMs:P0})" : "Unavailable";

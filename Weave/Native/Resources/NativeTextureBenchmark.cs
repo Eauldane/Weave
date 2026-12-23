@@ -134,7 +134,7 @@ public sealed partial class NativeResourceService
                 PreviewTextureName = PreviewTextureReads = PreviewTextureSize = string.Empty;
                 textureTrial ??= new(scanner);
                 benchmark = new(BenchmarkTargets());
-                PreviewTextureStatus = "Checking three outfit textures…";
+                PreviewTextureStatus = "Checking three outfit textures...";
                 return;
             }
             var run = benchmark;
@@ -199,7 +199,7 @@ public sealed partial class NativeResourceService
         }
         if (run.Sessions.Count > 0)
         {
-            PreviewTextureStatus = "Restoring full resolution…";
+            PreviewTextureStatus = "Restoring full resolution...";
             return;
         }
         if (!run.Saving)
