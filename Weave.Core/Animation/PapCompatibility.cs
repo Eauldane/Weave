@@ -28,12 +28,16 @@ internal sealed record PapCompatibility(string Content, PapRequirements Requirem
             && path.StartsWith("chara/human/", StringComparison.Ordinal)
             && path.Contains("/animation/a", StringComparison.Ordinal);
 
-    internal PapDecision Check(ActorResourceSelection selection)
+    internal PapDecision Check(ActorResourceSelection selection, Func<ActorModelCreation, AnimationSkeleton?>? readAttachedSkeleton)
     {
         var (id, required) = Requirements;
-        var model = selection.Model;
-        var skeleton = !selection.Creating && model is { Expired: false, Creation: not null, Actor.IsAlive: true }
-            ? model.Skeleton : null;
+        AnimationSkeleton? skeleton = null;
+        if (!selection.Creating && selection.Model is { Expired: false, Creation: { } creation, Actor.IsAlive: true } model)
+        {
+            skeleton = model.Skeleton;
+            if (skeleton == null && required > StandardCapacity(id))
+                skeleton = readAttachedSkeleton?.Invoke(creation);
+        }
         var available = skeleton?.Capacity(id);
         string result;
         if (required <= 0) result = "Unreadable";

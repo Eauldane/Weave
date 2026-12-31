@@ -27,6 +27,7 @@ internal sealed class NativeAnimationHistory : IAsyncDisposable
         this.log = log;
         history = new(directory, error => log.Warning(error, "Could not save Weave animation history."));
         router.AnimationRequested = Request;
+        router.ReadAttachedSkeleton = ReadAttachedSkeleton;
         actors.ModelCreated = Created;
         framework.Update += Update;
     }
@@ -82,6 +83,36 @@ internal sealed class NativeAnimationHistory : IAsyncDisposable
         }
     }
 
+    private unsafe AnimationSkeleton? ReadAttachedSkeleton(ActorModelCreation creation)
+    {
+        try
+        {
+            if (!framework.IsInFrameworkUpdateThread || framework.IsFrameworkUnloading || !actors.IsCurrent(creation.Actor))
+                return null;
+            var draw = ((GameObject*)creation.Actor.Identity.Address)->DrawObject;
+            if (draw == null || !ReferenceEquals(actors.Creation(creation.Actor, (nint)draw), creation)
+                || draw->GetObjectType() != ObjectType.CharacterBase) return null;
+            var root = (CharacterBase*)draw;
+            if (root->GetModelType() != CharacterBase.ModelType.Human) return null;
+            var handle = AttachedHandle(root);
+            return handle == null ? null : Describe(handle);
+        }
+        catch (Exception error) { Report(error); return null; }
+    }
+
+    private static unsafe SkeletonResourceHandle* AttachedHandle(CharacterBase* root)
+    {
+        var skeleton = root->Skeleton;
+        if (skeleton == null || skeleton->Owner != root || skeleton->PartialSkeletonCount == 0 || skeleton->PartialSkeletons == null)
+            return null;
+        var handle = skeleton->PartialSkeletons[0].SkeletonResourceHandle;
+        return handle != null && ((ResourceHandle*)handle)->LoadState == 7 && handle->HavokSkeleton != null ? handle : null;
+    }
+
+    private static unsafe AnimationSkeleton? Describe(SkeletonResourceHandle* handle)
+        => handle->SkeletonData.SklbMagic == 0x736B6C62
+            ? new(handle->SkeletonData.CharacterId, handle->HavokSkeleton->Bones.Length, MapperCounts(handle)) : null;
+
     private unsafe bool ReadSkeleton(ActorResourceActor actor)
     {
         var native = (GameObject*)actor.Identity.Address;
@@ -89,22 +120,18 @@ internal sealed class NativeAnimationHistory : IAsyncDisposable
         if (native->DrawObject->GetObjectType() != ObjectType.CharacterBase) return true;
         var root = (CharacterBase*)native->DrawObject;
         if (root->GetModelType() != CharacterBase.ModelType.Human) return true;
-        var skeleton = root->Skeleton;
-        if (skeleton == null || skeleton->PartialSkeletonCount == 0 || skeleton->PartialSkeletons == null) return false;
-        var handle = skeleton->PartialSkeletons[0].SkeletonResourceHandle;
-        if (handle == null || ((ResourceHandle*)handle)->LoadState != 7 || handle->HavokSkeleton == null) return false;
-        var header = handle->SkeletonData.SklbMagic == 0x736B6C62;
+        var handle = AttachedHandle(root);
+        if (handle == null) return false;
         var selection = actors.Registry.WithModel(actors.Registry.Select(actor, router.Active), (nint)root);
-        var mappers = header ? MapperCounts(handle) : ImmutableArray<AnimationMapper>.Empty;
-        var bones = handle->HavokSkeleton->Bones.Length;
-        selection.ObserveSkeleton(header ? new(handle->SkeletonData.CharacterId, bones, mappers) : null);
+        var skeleton = Describe(handle);
+        selection.ObserveSkeleton(skeleton);
         var file = NativeResourceName.Read((ResourceHandle*)handle);
         var info = AnimationEvent.From("Attached", selection) with
         {
             Resource = NativeResourceHash.Request(file),
-            ModelId = header ? handle->SkeletonData.CharacterId : null,
-            Bones = bones,
-            Mappers = header ? string.Join(',', mappers.Select(m => $"{m.ModelId}/{m.Dictionary}={m.Bones}")) : null,
+            ModelId = skeleton?.ModelId,
+            Bones = handle->HavokSkeleton->Bones.Length,
+            Mappers = skeleton == null ? null : string.Join(',', skeleton.Mappers.Select(m => $"{m.ModelId}/{m.Dictionary}={m.Bones}")),
         };
         history.Record(info);
         return true;
@@ -135,6 +162,7 @@ internal sealed class NativeAnimationHistory : IAsyncDisposable
     {
         framework.Update -= Update;
         actors.ModelCreated = null;
+        router.ReadAttachedSkeleton = null;
         router.AnimationRequested = null;
         return history.DisposeAsync();
     }

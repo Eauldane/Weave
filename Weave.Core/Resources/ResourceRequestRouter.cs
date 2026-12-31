@@ -49,6 +49,7 @@ public sealed class ResourceRequestRouter
     public ActorResourceActor? CurrentActor => context.Value?.Actor;
     public nint CurrentContainer => context.Value is { Container: true } current ? current.ContainerHandle : 0;
     public Action<AnimationRequest>? AnimationRequested { get; set; }
+    public Func<ActorModelCreation, AnimationSkeleton?>? ReadAttachedSkeleton { get; set; }
     private sealed record Context(NativeFileSnapshot? Snapshot, nint ReadHandle = 0, NativeFileSnapshot? ReadSnapshot = null, bool Container = false, uint ContainerType = 0, nint ContainerHandle = 0, ActorResourceActor? Actor = null, ActorModelBinding? Model = null, bool Creating = false, string? ApprovedPap = null);
     private readonly ThreadLocal<Context?> context = new();
     private sealed record PendingPath(string Path, uint Type, ActorResourceSelection Selection);
@@ -122,13 +123,14 @@ public sealed class ResourceRequestRouter
                 var key = Normalize(path);
                 if (snapshot.BodyAnimations.TryGetValue(key, out var pap))
                 {
-                    compatibility = pap.Check(selection);
+                    compatibility = pap.Check(selection, ReadAttachedSkeleton);
                     if (compatibility.Value.Allowed) approvedPap = key;
                 }
                 else if (PapCompatibility.IsBody(key) && snapshot.Files.GetValueOrDefault(key)?.Kind == LocalRedirectKind.SourceFile)
                     compatibility = new("", 0, 0, null, "Unconfirmed");
             }
-            else if (type == 0x736B6C62 && path != null && IsBaseSkeleton(path))
+            else if (type == 0x736B6C62 && path != null && IsBaseSkeleton(path)
+                && Normalize(path).StartsWith("chara/human/", StringComparison.Ordinal))
                 selection.ObserveSkeleton(null);
             if (AnimationRequested is { } trace && path != null)
                 trace(new(path, type, selection, snapshot, decision, compatibility));
